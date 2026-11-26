@@ -85,7 +85,7 @@ The price change over the same horizon of the ticker's sector fund, or of the br
 _Avoid_: Market return, index return
 
 **Excess Return**:
-The underlying return minus the benchmark return over the same horizon; direction skill is judged on it.
+The underlying return minus the benchmark return over the same horizon, shown in percentage points.
 _Avoid_: Alpha, relative return
 
 **Shock Session**:
@@ -97,7 +97,7 @@ A ticker-specific event, such as an earnings release, whose date was knowable wh
 _Avoid_: Known event, catalyst
 
 **Direction Skill**:
-How often stage outputs called direction correctly, measured only on evaluations without an unscheduled or unclassified shock session.
+The fraction of scored bullish or bearish calls that matched the sign of the underlying return on clean evaluations. Neutral calls abstain and flat closes leave a directional call undecided. Coverage gives the scored count over all clean evaluations.
 _Avoid_: Accuracy, hit rate (unqualified)
 
 **Risk Control**:

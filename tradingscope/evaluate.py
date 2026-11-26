@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from functools import partial
 
 from agentscope import logger
@@ -35,26 +35,32 @@ def _run(
         logger.info("[DRY RUN] Evaluation records are not written and no email is sent")
 
     store = default_evaluation_store(results_dir)
-    records = AnalysisEvaluator(store, results_dir=results_dir, dry_run=dry_run).run(tickers, analysis_date=date)
-    if not records:
-        logger.info("No mature evaluation results available")
-        return
-
-    for record in records:
-        logger.info(record_headline(record))
+    new_records = AnalysisEvaluator(store, results_dir=results_dir, dry_run=dry_run).run(tickers, analysis_date=date, raise_on_error=True)
 
     from tradingscope.utils.oss_structured_output_reader import fetch_completed_manifest
 
     history = current_records(
-        store.list_records(tickers) + (records if dry_run else []),
+        store.list_records(tickers) + (new_records if dry_run else []),
         fetch_manifest=partial(fetch_completed_manifest, results_dir=results_dir),
     )
+    # Rebuild an explicit date, or this UTC day's batch when a scheduled job is retried.
+    if date:
+        records = [record for record in history if record.analysis_date.isoformat() == date]
+    else:
+        today = datetime.now(timezone.utc).date()
+        records = [record for record in history if record.evaluated_at.astimezone(timezone.utc).date() == today]
+    if not records:
+        logger.info("No mature evaluation results available")
+        return
+    for record in records:
+        logger.info(record_headline(record))
     config = DEFAULT_CONFIG["evaluation"]
     start_date = config["track_record_start_date"]
     track_record = build_track_record(
         history,
         min_samples=config["track_record_min_samples"],
         confidence_buckets=config["confidence_buckets"],
+        covered_through=max(record.horizon_end_session for record in records),
         start_date=_parse_date(start_date) if start_date else None,
     )
     logger.info(render_track_record_text(track_record))
@@ -78,12 +84,11 @@ def _send_evaluation_email(records: list, track_record, date: str | None, email_
     sender_password = os.getenv("EMAIL_PASSWORD")
 
     if not sender_email or not sender_password:
-        logger.error("EMAIL_FROM and EMAIL_PASSWORD must be set to send email.")
-        return
+        raise ValueError("EMAIL_FROM and EMAIL_PASSWORD must be set to send email.")
 
     from tradingscope.utils.email_utils import send_html_email
 
-    send_html_email(subject, html_content, email_to, sender_email, sender_password)
+    send_html_email(subject, html_content, email_to, sender_email, sender_password, raise_on_error=True)
 
 
 def _main() -> None:

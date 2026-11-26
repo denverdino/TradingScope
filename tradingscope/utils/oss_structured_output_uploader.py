@@ -289,6 +289,7 @@ async def persist_analysis_result(result: AnalysisResult) -> None:
     optional; when configured, the full report must upload successfully before
     the completion manifest is written.
     """
+    result.validated_stage_outputs()
     analysis_date = result.analysis_date.isoformat()
     full_report_json = result.model_dump_json(indent=2)
     full_report_markdown = render_full_report(result)

@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Callable, Iterable, Protocol
-from zoneinfo import ZoneInfo
+
+import exchange_calendars
 
 from tradingscope.agents.output import PortfolioManagerOutput, TraderOutput
 from tradingscope.utils.oss_structured_output_reader import (
@@ -23,11 +24,15 @@ from tradingscope.utils.oss_structured_output_reader import (
 )
 
 from .market_outcome import EVALUATION_CONFIG, MarketBar, assess_trade_in_window, direction_status, market_window, parse_market_bars
-from .models import AnalysisRecord, EvaluationRecord, MarketOutcome, StageEvaluation, TradeOutcome
+from .models import SCORING_VERSION, AnalysisRecord, EvaluationRecord, MarketOutcome, StageEvaluation, TradeOutcome
 from .oss_store import EvaluationStore, evaluation_key
 from .shocks import aligned_benchmark_bars, detect_shock_sessions, period_return, sample_class
 
 logger = logging.getLogger(__name__)
+
+
+class IneligibleForecast(ValueError):
+    """The forecast cannot be judged against the pre-open, one-session contract."""
 
 
 class MarketData(Protocol):
@@ -75,6 +80,7 @@ def trade_record(output: TraderOutput | PortfolioManagerOutput) -> AnalysisRecor
         trade_intent=output.trade_intent.value,
         position_advice=output.position_advice.value,
         time_stop_days=output.time_stop_days,
+        position_side=output.position_side,
     )
 
 
@@ -92,21 +98,24 @@ def build_evaluation_record(
     analysis_date = run.manifest.analysis_date
     known_session = run.manifest.last_completed_session
     if known_session >= analysis_date:
-        raise ValueError("analysis date must follow the last completed session; already-observed sessions cannot be scored")
+        raise IneligibleForecast("analysis date must follow the last completed session; already-observed sessions cannot be scored")
     window = market_window(bars, analysis_date, horizon)
     if window is None:
         return None
-    first_open = datetime.combine(window.horizon_bars[0].session_date, time(9, 30), tzinfo=ZoneInfo("America/New_York"))
+    if known_session != window.reference_bar.session_date:
+        raise IneligibleForecast("forecast reference session does not match the preceding exchange session")
+    calendar = exchange_calendars.get_calendar("XNYS")
+    session = window.horizon_end.session_date.isoformat()
+    first_open = calendar.session_open(session)
     if run.manifest.forecast_completed_at >= first_open:
-        raise ValueError("daily OHLC cannot score a forecast completed after its first session opened")
-    if window.horizon_end.session_date >= evaluated_at.astimezone(timezone.utc).date():
+        raise IneligibleForecast("daily OHLC cannot score a forecast completed after its first session opened")
+    if evaluated_at < calendar.session_close(session):
         return None
     benchmark = aligned_benchmark_bars(window, benchmark_bars)
     if benchmark is None:
         return None
 
-    threshold = window.threshold()
-    underlying_return = window.horizon_end.close / window.reference_bar.close - 1
+    underlying_return = (window.horizon_end.close - window.reference_bar.close) / window.reference_bar.close
     benchmark_return = period_return(benchmark)
     excess_return = underlying_return - benchmark_return
     shocks = detect_shock_sessions(
@@ -126,12 +135,17 @@ def build_evaluation_record(
         trade = None
         if isinstance(output, (TraderOutput, PortfolioManagerOutput)):
             assessment = assess_trade_in_window(trade_record(output), window)
+            trade_status = assessment.status.value
+            if output.trade_intent == "hold" and assessment.exit_reason is None:
+                trade_status = "no_position" if output.position_advice == "none" else "position_side_unknown"
             trade = TradeOutcome(
                 trade_intent=output.trade_intent.value,
                 simulated=assessment.exit_reason is not None,
-                status=assessment.status.value,
+                status=trade_status,
                 filled=assessment.filled,
                 fill_price=assessment.fill_price,
+                position_side=assessment.position_side,
+                outcome_price=assessment.outcome_price,
                 exit_reason=assessment.exit_reason,
                 strategy_return=assessment.strategy_return,
                 strategy_return_basis=assessment.strategy_return_basis,
@@ -145,8 +159,7 @@ def build_evaluation_record(
                 stage=name,
                 direction=direction,
                 confidence=output.decision.confidence,
-                direction_status=direction_status(direction, underlying_return, threshold).value,
-                excess_direction_status=direction_status(direction, excess_return, threshold).value,
+                direction_status=direction_status(direction, underlying_return).value,
                 trade=trade,
             )
         )
@@ -166,7 +179,6 @@ def build_evaluation_record(
             reference_session=window.reference_bar.session_date,
             reference_close=window.reference_bar.close,
             daily_atr_pct=window.daily_atr_pct,
-            atr_threshold=threshold,
             underlying_return=underlying_return,
             benchmark_symbol=benchmark_symbol,
             benchmark_return=benchmark_return,
@@ -207,13 +219,19 @@ class AnalysisEvaluator:
             dates = [(today - timedelta(days=offset)).isoformat() for offset in range(lookback, 0, -1)]
         return [(value, ticker) for value in dates for ticker in tickers]
 
-    def run(self, tickers: list[str], *, analysis_date: str | None = None) -> list[EvaluationRecord]:
+    def run(self, tickers: list[str], *, analysis_date: str | None = None, raise_on_error: bool = False) -> list[EvaluationRecord]:
         records: list[EvaluationRecord] = []
+        failures = []
         for candidate_date, ticker in self.candidates(tickers, analysis_date=analysis_date):
             try:
                 records.extend(self._evaluate_candidate(candidate_date, ticker))
+            except IneligibleForecast as exc:
+                logger.info("[Evaluator] Ineligible %s/%s: %s", ticker, candidate_date, exc)
             except Exception as exc:
-                logger.warning("[Evaluator] Error evaluating %s/%s: %s", ticker, candidate_date, exc)
+                failures.append(f"{candidate_date}/{ticker}")
+                logger.warning("[Evaluator] Error evaluating %s/%s (%s)", ticker, candidate_date, type(exc).__name__)
+        if failures and raise_on_error:
+            raise RuntimeError(f"Evaluation failed for {', '.join(failures)}. Retry to resume the batch.")
         logger.info("[Evaluator] Produced %d evaluation records", len(records))
         return records
 
@@ -258,17 +276,17 @@ def current_records(
     fetch_manifest: Callable[[str, str], CompletionManifest | None] = fetch_completed_manifest,
 ) -> list[EvaluationRecord]:
     """Drop records of runs superseded by a later run of the same ticker and date."""
-    groups: dict[tuple[date, str], list[EvaluationRecord]] = defaultdict(list)
+    groups: dict[tuple[date, str], dict[str, EvaluationRecord]] = defaultdict(dict)
     for record in records:
-        if record.horizon in EVALUATION_CONFIG["horizons"]:
-            groups[(record.analysis_date, record.ticker)].append(record)
+        if record.scoring_version == SCORING_VERSION and record.horizon in EVALUATION_CONFIG["horizons"]:
+            groups[(record.analysis_date, record.ticker)].setdefault(record.run_id, record)
     kept = []
     for (analysis_date, ticker), group in groups.items():
         manifest = fetch_manifest(analysis_date.isoformat(), ticker)
         if manifest is None:
             continue
-        current = manifest.run_id
-        kept.extend(record for record in group if record.run_id == current)
+        if manifest.run_id in group:
+            kept.append(group[manifest.run_id])
     return kept
 
 

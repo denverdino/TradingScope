@@ -9,7 +9,8 @@ import pytest
 from agentscope.exception import StructuredOutputError, ToolJSONDecodeError
 from agentscope.model import ChatUsage
 
-from tests.test_output_models import _all_outputs
+from tests.test_output_models import ANALYSIS_DATE, LAST_COMPLETED_SESSION, _all_outputs
+from tradingscope.agents.output import AnalysisIdentity, PortfolioManagerOutput, TradeIntent, TraderOutput
 from tradingscope.agents.utils.cache_usage import CacheUsageCollector
 
 
@@ -32,6 +33,30 @@ async def test_runner_returns_concrete_pydantic_output() -> None:
     assert result == expected
     runner._run_analysis.assert_awaited_once_with(agent, None)
     assert formatter_model.generate_structured_output.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output_index", range(7))
+async def test_workflow_identity_replaces_formatter_metadata_for_each_stage(output_index: int) -> None:
+    from tradingscope.agents.utils.structured_output import StructuredAgentRunner
+
+    expected = _all_outputs()[output_index]
+    if isinstance(expected, (TraderOutput, PortfolioManagerOutput)):
+        expected.trade_intent = TradeIntent.HOLD
+    raw = expected.model_dump(mode="json")
+    raw.update(
+        agent_name="DisplayName",
+        ticker="未提供（素材未含股票代码）",
+        analysis_date="2026-07-15",
+        last_completed_session="2026-07-14",
+    )
+    formatter = SimpleNamespace(generate_structured_output=AsyncMock(return_value=SimpleNamespace(content=raw)))
+    runner = StructuredAgentRunner(formatter, identity=AnalysisIdentity("AAPL", ANALYSIS_DATE, LAST_COMPLETED_SESSION))
+    runner._run_analysis = AsyncMock(return_value=SimpleNamespace(get_text_content=lambda: "分析素材"))
+
+    assert await runner.run(SimpleNamespace(name="DisplayName"), type(expected)) == expected
+    runner._run_analysis.assert_awaited_once()
+    formatter.generate_structured_output.assert_awaited_once()
 
 
 @pytest.mark.asyncio

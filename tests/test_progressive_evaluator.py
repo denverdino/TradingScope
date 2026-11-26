@@ -156,6 +156,7 @@ def test_current_records_excludes_archived_multi_session_evaluations():
     manifest = completed_run().manifest
 
     assert current_records([record, *archived], lambda *_args: manifest) == [record]
+    assert current_records([record, record], lambda *_args: manifest) == [record]
 
 
 def test_superseded_run_is_excluded_even_if_no_new_evaluation_exists():
@@ -194,6 +195,14 @@ def test_failed_ticker_does_not_block_other_candidates(tmp_path):
     evaluator._fetch_run = Mock(side_effect=[ValueError("bad data"), run])
     records = evaluator.run(["MSFT", "AAPL"], analysis_date=ANALYSIS_DATE.isoformat())
     assert len(records) == 1
+
+
+def test_batch_can_fail_after_saving_successful_candidates_for_retry(tmp_path):
+    evaluator, store, _ = _evaluator(tmp_path)
+    evaluator._fetch_run = Mock(side_effect=[OSError("transport error"), completed_run()])
+    with pytest.raises(RuntimeError, match="2026-07-14/MSFT"):
+        evaluator.run(["MSFT", "AAPL"], analysis_date=ANALYSIS_DATE.isoformat(), raise_on_error=True)
+    assert len(store.list_records(["AAPL"])) == 1
 
 
 def test_trade_outcome_preserves_reduce_long_scope_and_residual_exit(tmp_path):
@@ -280,14 +289,13 @@ def test_premarket_earnings_does_not_excuse_the_following_session():
     assert record.market.shock_sessions[0].classification is ShockClass.UNSCHEDULED
 
 
-def test_period_return_drops_market_move_from_direction_skill(tmp_path):
+def test_direction_matches_appreciation_even_when_the_stock_underperforms():
     run = completed_run(direction="bullish", action="buy")
     ticker = market_bars(flat_future([105.0] * 5))
     benchmark = market_bars(flat_future([108.0] * 5))
     record = build_evaluation_record(run, ticker, "XLK", benchmark, [], 1, evaluated_at=EVALUATED_AT)
     pm = record.stage("portfolio_manager")
     assert pm.direction_status == "correct"
-    assert pm.excess_direction_status == "incorrect"
     assert record.market.excess_return == pytest.approx(-0.03)
 
 
@@ -296,7 +304,7 @@ def test_period_return_drops_market_move_from_direction_skill(tmp_path):
     [
         (None, ShockClass.UNKNOWN, SampleClass.SHOCK_EXCLUDED),
         ([], ShockClass.UNSCHEDULED, SampleClass.SHOCK_EXCLUDED),
-        ([PREMARKET_RELEASE], ShockClass.SCHEDULED, SampleClass.CLEAN),
+        ([PREMARKET_RELEASE], ShockClass.UNKNOWN, SampleClass.SHOCK_EXCLUDED),
     ],
 )
 def test_shock_classification_controls_direction_sample(earnings, classification, sample):
@@ -307,15 +315,15 @@ def test_shock_classification_controls_direction_sample(earnings, classification
     assert record.market.sample_class is sample
 
 
-def test_after_close_earnings_shock_is_scheduled_on_the_next_session():
+def test_after_close_earnings_timestamp_identifies_reaction_but_cannot_prove_advance_notice():
     ticker = market_bars(flat_future([100.0, 120.0, 120.0]))
     benchmark = market_bars(flat_future([100.0] * 3))
     record = build_evaluation_record(
         completed_run(analysis_date=date(2026, 7, 15)), ticker, "XLK", benchmark, [AFTER_CLOSE_RELEASE], 1, evaluated_at=EVALUATED_AT
     )
     assert record.market.shock_sessions[0].session_date == date(2026, 7, 15)
-    assert record.market.shock_sessions[0].classification is ShockClass.SCHEDULED
-    assert record.market.sample_class is SampleClass.CLEAN
+    assert record.market.shock_sessions[0].classification is ShockClass.UNKNOWN
+    assert record.market.sample_class is SampleClass.SHOCK_EXCLUDED
 
 
 def test_market_wide_jump_is_not_an_individual_shock():
@@ -337,4 +345,91 @@ def test_unfilled_plan_is_a_trade_outcome_not_a_direction_failure(tmp_path):
     pm = record.stage("portfolio_manager")
     assert pm.trade.status == "not_filled"
     assert pm.trade.simulated
-    assert pm.excess_direction_status == "correct"
+    assert pm.direction_status == "correct"
+
+
+def test_large_atr_does_not_excuse_a_wrong_price_direction():
+    from dataclasses import replace
+
+    run = completed_run(direction="bullish", action="buy")
+    bars = market_bars(flat_future([94.14]))
+    bars[:-1] = [replace(bar, high=105, low=95) for bar in bars[:-1]]
+    record = build_evaluation_record(run, bars, "XLK", market_bars(flat_future([96.74])), [], 1, evaluated_at=EVALUATED_AT)
+    assert record.market.excess_return == pytest.approx(-0.026)
+    assert record.stage("portfolio_manager").direction_status == "incorrect"
+
+
+@pytest.mark.parametrize("missing", [ANALYSIS_DATE, date(2026, 7, 13)])
+def test_missing_session_in_both_feeds_cannot_move_the_forecast(missing):
+    bars = [bar for bar in market_bars(flat_future([101, 102]), history=17) if bar.session_date != missing]
+    assert build_evaluation_record(completed_run(), bars, "XLK", bars, [], 1, evaluated_at=EVALUATED_AT) is None
+
+
+def test_stale_manifest_reference_cannot_substitute_a_different_forecast_baseline():
+    run = completed_run()
+    run.manifest.last_completed_session = date(2026, 7, 10)
+    bars = market_bars(flat_future([101]))
+    with pytest.raises(ValueError, match="preceding exchange session"):
+        build_evaluation_record(run, bars, "XLK", bars, [], 1, evaluated_at=EVALUATED_AT)
+
+
+@pytest.mark.parametrize(
+    ("target", "stop", "ohlc", "side", "reason", "price"),
+    [
+        (105, 98, (99, 102, 97, 99), "long", "stop_loss", 98),
+        (105, 98, (96, 106, 95, 100), "long", "stop_loss", 96),
+        (95, 102, (101, 103, 99, 100), "short", "stop_loss", 102),
+        (95, 102, (93, 104, 92, 98), "short", "target", 93),
+        (105, 98, (100, 106, 97, 100), "long", "intraday_order_unknown", None),
+        (105, 98, (100, 102, 99, 101), "long", "horizon", 101),
+    ],
+)
+def test_legacy_positioned_hold_protection_without_a_new_fill(target, stop, ohlc, side, reason, price):
+    from tradingscope.agents.evaluation.report import record_headline
+    from tradingscope.agents.evaluation.track_record import build_track_record
+
+    run = completed_run(
+        direction="neutral",
+        stages=("portfolio_manager",),
+        portfolio_updates={
+            "position_advice": "light",
+            "time_stop_days": 3,
+            "price_plan": {"target_price": target, "stop_loss": stop},
+        },
+    )
+    record = build_evaluation_record(run, market_bars([ohlc]), "XLK", market_bars(flat_future([100])), [], 1, evaluated_at=EVALUATED_AT)
+    trade = record.stage("portfolio_manager").trade
+    assert trade.simulated and not trade.filled and trade.fill_price is None
+    assert trade.position_side == side and trade.exit_reason == reason and trade.outcome_price == price
+    assert trade.strategy_return == (None if price is None else pytest.approx((price - 100) / 100 * (1 if side == "long" else -1)))
+    assert ("既有多头" if side == "long" else "既有空头") in record_headline(record)
+    risk = build_track_record([record], min_samples=1, confidence_buckets=()).cells[0].risk
+    assert risk.n == risk.filled == 0
+    assert risk.positioned_holds_assessed == 1
+    assert risk.held_stop_losses == int(reason == "stop_loss")
+
+
+@pytest.mark.parametrize(
+    ("side", "target", "stop", "result"),
+    [
+        (None, 103, 101, "position_side_unknown"),
+        (None, 103, None, "position_side_unknown"),
+        ("short", 103, 98, "position_side_unknown"),
+        ("long", 103, 101, "incorrect"),
+    ],
+)
+def test_hold_does_not_guess_from_forecast_or_unusable_legacy_levels(side, target, stop, result):
+    run = completed_run(
+        direction="bullish",
+        portfolio_updates={
+            "position_advice": "light",
+            "position_side": side,
+            "time_stop_days": 1,
+            "price_plan": {"target_price": target, "stop_loss": stop},
+        },
+    )
+    bars = market_bars([(99, 102, 98, 101)])
+    record = build_evaluation_record(run, bars, "XLK", bars, [], 1, evaluated_at=EVALUATED_AT)
+    trade = record.stage("portfolio_manager").trade
+    assert trade.status == result
+    assert trade.outcome_price == (99 if result == "incorrect" else None)

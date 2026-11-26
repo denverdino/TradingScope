@@ -11,7 +11,7 @@ from pydantic import Field
 from tradingscope.agents.output import StrictModel
 
 from .market_outcome import EVALUATION_CONFIG, AssessmentStatus
-from .models import EvaluationRecord, SampleClass, StageEvaluation, effective_return_basis
+from .models import SCORING_VERSION, EvaluationRecord, SampleClass, StageEvaluation, effective_return_basis
 
 ALL_TICKERS = "ALL"
 ANALYST_STAGES = ("market_analyst", "fundamentals_analyst", "news_analyst", "social_media_analyst")
@@ -19,12 +19,16 @@ TRADE_STAGES = ("trader", "portfolio_manager")
 
 
 class DirectionSkill(StrictModel):
-    """Excess-return direction calls on clean evaluations."""
+    """Close-to-close direction calls and constant-direction baselines on the same samples."""
 
     n: int = 0
     correct: int = 0
     incorrect: int = 0
     inconclusive: int = 0
+    abstained: int = 0
+    decided: int = 0
+    always_bullish_correct: int = 0
+    always_bearish_correct: int = 0
     hit_rate: float | None = None
     inconclusive_share: float | None = None
 
@@ -40,7 +44,6 @@ class ReturnPerformance(StrictModel):
     return_basis: str
     n: int
     mean_strategy_return: float | None
-    mean_strategy_minus_underlying: float | None
 
 
 class RiskControl(StrictModel):
@@ -52,7 +55,11 @@ class RiskControl(StrictModel):
     fill_rate: float | None = None
     stop_rate: float | None = None
     mean_strategy_return: float | None = None
-    mean_strategy_minus_underlying: float | None = None
+    ambiguous_exits: int = 0
+    ambiguous_residual_exits: int = 0
+    positioned_holds_assessed: int = 0
+    held_stop_losses: int = 0
+    positioned_holds_unassessed: int = 0
     residual_stop_losses: int = 0
     residual_stop_rate: float | None = None
     return_performance: list[ReturnPerformance] = Field(default_factory=list)
@@ -87,16 +94,20 @@ class TrackRecord(StrictModel):
 
 class _SkillCounter:
     def __init__(self) -> None:
-        self.counts = dict.fromkeys((AssessmentStatus.CORRECT, AssessmentStatus.INCORRECT, AssessmentStatus.INCONCLUSIVE), 0)
+        self.counts = dict.fromkeys((AssessmentStatus.CORRECT, AssessmentStatus.INCORRECT, AssessmentStatus.INCONCLUSIVE, AssessmentStatus.ABSTAINED), 0)
+        self.always_bullish_correct = 0
 
-    def add(self, status: str) -> None:
-        self.counts[AssessmentStatus(status)] += 1
+    def add(self, stage: StageEvaluation, underlying_return: float) -> None:
+        self.counts[AssessmentStatus(stage.direction_status)] += 1
+        if stage.direction_status in {"correct", "incorrect"} and underlying_return > 0:
+            self.always_bullish_correct += 1
 
     def result(self, min_samples: int) -> DirectionSkill:
         correct = self.counts[AssessmentStatus.CORRECT]
         incorrect = self.counts[AssessmentStatus.INCORRECT]
         inconclusive = self.counts[AssessmentStatus.INCONCLUSIVE]
-        n = correct + incorrect + inconclusive
+        abstained = self.counts[AssessmentStatus.ABSTAINED]
+        n = correct + incorrect + inconclusive + abstained
         enough = n >= min_samples
         decided = correct + incorrect
         return DirectionSkill(
@@ -104,7 +115,11 @@ class _SkillCounter:
             correct=correct,
             incorrect=incorrect,
             inconclusive=inconclusive,
-            hit_rate=correct / decided if enough and decided else None,
+            decided=decided,
+            abstained=abstained,
+            always_bullish_correct=self.always_bullish_correct,
+            always_bearish_correct=decided - self.always_bullish_correct,
+            hit_rate=correct / decided if decided >= min_samples else None,
             inconclusive_share=inconclusive / n if enough else None,
         )
 
@@ -116,24 +131,42 @@ class _RiskCounter:
         self.stop_losses = 0
         self.residual_stop_losses = 0
         self.residual_positions = 0
-        self.returns: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+        self.ambiguous_exits = 0
+        self.resolved_open_positions = 0
+        self.ambiguous_residual_exits = 0
+        self.positioned_holds_assessed = 0
+        self.held_stop_losses = 0
+        self.positioned_holds_unassessed = 0
+        self.returns: dict[tuple[str, str], list[float]] = defaultdict(list)
 
-    def add(self, stage: StageEvaluation, underlying_return: float) -> None:
+    def add(self, stage: StageEvaluation) -> None:
         trade = stage.trade
+        if trade and trade.status == "position_side_unknown":
+            self.positioned_holds_unassessed += 1
         if trade is None or not trade.simulated:
+            return
+        if trade.strategy_return is not None:
+            key = (str(trade.trade_intent), effective_return_basis(trade))
+            self.returns[key].append(trade.strategy_return)
+        if trade.trade_intent == "hold":
+            self.positioned_holds_assessed += 1
+            self.held_stop_losses += trade.exit_reason == "stop_loss"
             return
         self.n += 1
         if not trade.filled:
             return
         self.filled += 1
+        if trade.exit_reason == "intraday_order_unknown":
+            self.ambiguous_exits += 1
+        elif trade.trade_intent in {"open_long", "open_short"}:
+            self.resolved_open_positions += 1
         if trade.exit_reason == "stop_loss":
             self.stop_losses += 1
-        if trade.residual_exit_reason is not None:
+        if trade.residual_exit_reason == "intraday_order_unknown":
+            self.ambiguous_residual_exits += 1
+        elif trade.residual_exit_reason is not None:
             self.residual_positions += 1
             self.residual_stop_losses += trade.residual_exit_reason == "stop_loss"
-        if trade.strategy_return is not None:
-            key = (str(trade.trade_intent), effective_return_basis(trade))
-            self.returns[key].append((trade.strategy_return, trade.strategy_return - underlying_return))
 
     def result(self, min_samples: int) -> RiskControl:
         enough = self.n >= min_samples
@@ -142,8 +175,7 @@ class _RiskCounter:
                 trade_intent=intent,
                 return_basis=basis,
                 n=len(returns),
-                mean_strategy_return=sum(sample[0] for sample in returns) / len(returns) if len(returns) >= min_samples else None,
-                mean_strategy_minus_underlying=sum(sample[1] for sample in returns) / len(returns) if len(returns) >= min_samples else None,
+                mean_strategy_return=sum(returns) / len(returns) if len(returns) >= min_samples else None,
             )
             for (intent, basis), returns in sorted(self.returns.items())
         ]
@@ -153,9 +185,13 @@ class _RiskCounter:
             filled=self.filled,
             stop_losses=self.stop_losses,
             fill_rate=self.filled / self.n if enough else None,
-            stop_rate=self.stop_losses / self.filled if enough and self.filled else None,
+            stop_rate=self.stop_losses / self.resolved_open_positions if self.resolved_open_positions >= min_samples else None,
             mean_strategy_return=sole.mean_strategy_return if sole else None,
-            mean_strategy_minus_underlying=sole.mean_strategy_minus_underlying if sole else None,
+            ambiguous_exits=self.ambiguous_exits,
+            ambiguous_residual_exits=self.ambiguous_residual_exits,
+            positioned_holds_assessed=self.positioned_holds_assessed,
+            held_stop_losses=self.held_stop_losses,
+            positioned_holds_unassessed=self.positioned_holds_unassessed,
             residual_stop_losses=self.residual_stop_losses,
             residual_stop_rate=self.residual_stop_losses / self.residual_positions if self.residual_positions >= min_samples else None,
             return_performance=performance,
@@ -172,7 +208,8 @@ def eligible_records(
     return [
         record
         for record in records
-        if record.horizon in EVALUATION_CONFIG["horizons"]
+        if record.scoring_version == SCORING_VERSION
+        and record.horizon in EVALUATION_CONFIG["horizons"]
         and (covered_through is None or record.horizon_end_session <= covered_through)
         and (start_date is None or record.analysis_date >= start_date)
     ]
@@ -201,17 +238,17 @@ def build_track_record(
                 key = (scope, stage.stage, record.horizon)
                 keys.add(key)
                 if clean:
-                    skills[key].add(stage.excess_direction_status)
+                    skills[key].add(stage, record.market.underlying_return)
                     bucket = max(index for index, edge in enumerate(edges) if stage.confidence >= edge)
-                    buckets[(*key, bucket)].add(stage.excess_direction_status)
+                    buckets[(*key, bucket)].add(stage, record.market.underlying_return)
                 if stage.stage in TRADE_STAGES:
-                    risks[key].add(stage, record.market.underlying_return)
+                    risks[key].add(stage)
             if clean and portfolio is not None:
                 for analyst in ANALYST_STAGES:
                     analyst_stage = record.stage(analyst)
                     if analyst_stage is not None:
                         agreed = analyst_stage.direction == portfolio.direction
-                        attribution[(scope, record.horizon, analyst, agreed)].add(portfolio.excess_direction_status)
+                        attribution[(scope, record.horizon, analyst, agreed)].add(portfolio, record.market.underlying_return)
 
     cells = []
     for scope, stage, horizon in sorted(keys, key=lambda key: (key[0] != ALL_TICKERS, key)):

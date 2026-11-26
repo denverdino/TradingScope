@@ -9,10 +9,10 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
-from tradingscope.agents.output import Direction, StrictModel, TradeIntent
+from tradingscope.agents.output import Direction, PositionSide, StrictModel, TradeIntent
 from tradingscope.utils.oss_structured_output_reader import is_safe_path_component
 
-EVALUATION_SCHEMA_VERSION = "1.0"
+SCORING_VERSION = "v3"
 
 
 @dataclass
@@ -29,6 +29,7 @@ class AnalysisRecord:
     stop_loss: float | None = None
     position_advice: str | None = None
     time_stop_days: int | None = None
+    position_side: PositionSide | None = None
 
 
 class ShockClass(StrEnum):
@@ -53,7 +54,6 @@ class MarketOutcome(StrictModel):
     reference_session: date
     reference_close: float = Field(gt=0)
     daily_atr_pct: float = Field(ge=0)
-    atr_threshold: float = Field(ge=0)
     underlying_return: float
     benchmark_symbol: str = Field(min_length=1)
     benchmark_return: float
@@ -62,15 +62,17 @@ class MarketOutcome(StrictModel):
     sample_class: SampleClass
 
 
-OutcomeStatus = Literal["correct", "incorrect", "inconclusive"]
+OutcomeStatus = Literal["correct", "incorrect", "inconclusive", "abstained"]
 
 
 class TradeOutcome(StrictModel):
     trade_intent: TradeIntent
     simulated: bool
-    status: Literal["correct", "incorrect", "inconclusive", "not_filled"]
+    status: Literal["correct", "incorrect", "inconclusive", "not_filled", "no_position", "position_side_unknown"]
     filled: bool
     fill_price: float | None
+    position_side: PositionSide | None = None
+    outcome_price: float | None = Field(default=None, gt=0)
     exit_reason: str | None
     strategy_return: float | None
     strategy_return_basis: str | None
@@ -91,14 +93,14 @@ class StageEvaluation(StrictModel):
     direction: Direction
     confidence: float = Field(ge=0, le=1)
     direction_status: OutcomeStatus
-    excess_direction_status: OutcomeStatus
     trade: TradeOutcome | None = None
 
 
 class EvaluationRecord(StrictModel):
     """One completed run judged at one horizon; written once and never modified."""
 
-    schema_version: Literal["1.0"] = EVALUATION_SCHEMA_VERSION
+    schema_version: Literal["2.0"] = "2.0"
+    scoring_version: Literal["v2", "v3"] = SCORING_VERSION
     run_id: str = Field(min_length=1)
     code_version: str | None
     models: dict[str, str]
@@ -135,4 +137,4 @@ class EvaluationRecord(StrictModel):
         return next((stage for stage in self.stages if stage.stage == name), None)
 
     def evaluation_id(self, stage: str) -> str:
-        return f"{self.analysis_date.isoformat()}/{self.ticker}/{self.run_id}/h{self.horizon}/{stage}"
+        return f"{self.scoring_version}/{self.analysis_date.isoformat()}/{self.ticker}/{self.run_id}/h{self.horizon}/{stage}"

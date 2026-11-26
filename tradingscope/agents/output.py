@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
@@ -251,9 +252,13 @@ class ResearchManagerOutput(AgentOutputBase):
     price_plan: PricePlan
 
 
+PositionSide = Literal["long", "short"]
+
+
 class TraderOutput(AgentOutputBase):
     trade_type: Literal["short_term"]
     position_advice: PositionAdvice
+    position_side: PositionSide | None = Field(default=None, description="持有现有仓位时填写 long 或 short，其他交易意图或空仓时留空。")
     risk_score: float = Field(ge=0, le=1)
     trade_intent: TradeIntent | None = None
     time_stop_days: int | None = Field(
@@ -273,6 +278,7 @@ class PortfolioManagerOutput(AgentOutputBase):
     neutral_viewpoints: list[str]
     adopted_reasoning: list[str]
     position_advice: PositionAdvice
+    position_side: PositionSide | None = Field(default=None, description="持有现有仓位时填写 long 或 short，其他交易意图或空仓时留空。")
     risk_score: float = Field(ge=0, le=1)
     trade_intent: TradeIntent | None = None
     time_stop_days: int | None = Field(
@@ -291,6 +297,34 @@ class AnalystOutputs(StrictModel):
     social_media: SocialMediaAnalystOutput
 
 
+STAGE_NAMES_BY_MODEL = {
+    MarketAnalystOutput: "market_analyst",
+    FundamentalsAnalystOutput: "fundamentals_analyst",
+    NewsAnalystOutput: "news_analyst",
+    SocialMediaAnalystOutput: "social_media_analyst",
+    ResearchManagerOutput: "research_manager",
+    TraderOutput: "trader",
+    PortfolioManagerOutput: "portfolio_manager",
+}
+
+
+@dataclass(frozen=True)
+class AnalysisIdentity:
+    """Metadata fixed by the workflow before the model generates an output."""
+
+    ticker: str
+    analysis_date: date
+    last_completed_session: date
+
+    def stage_fields(self, name: str) -> dict[str, str | date]:
+        return {
+            "agent_name": name,
+            "ticker": self.ticker,
+            "analysis_date": self.analysis_date,
+            "last_completed_session": self.last_completed_session,
+        }
+
+
 class AnalysisResult(StrictModel):
     schema_version: Literal["3.0"]
     ticker: str = Field(min_length=1)
@@ -301,3 +335,27 @@ class AnalysisResult(StrictModel):
     research_manager: ResearchManagerOutput
     trader: TraderOutput
     portfolio_manager: PortfolioManagerOutput
+
+    def stage_outputs(self) -> dict[str, AgentOutputBase]:
+        """Index stages by their declared report slots, independently of their metadata."""
+        return {
+            STAGE_NAMES_BY_MODEL[MarketAnalystOutput]: self.analysts.market,
+            STAGE_NAMES_BY_MODEL[FundamentalsAnalystOutput]: self.analysts.fundamentals,
+            STAGE_NAMES_BY_MODEL[NewsAnalystOutput]: self.analysts.news,
+            STAGE_NAMES_BY_MODEL[SocialMediaAnalystOutput]: self.analysts.social_media,
+            STAGE_NAMES_BY_MODEL[ResearchManagerOutput]: self.research_manager,
+            STAGE_NAMES_BY_MODEL[TraderOutput]: self.trader,
+            STAGE_NAMES_BY_MODEL[PortfolioManagerOutput]: self.portfolio_manager,
+        }
+
+    def validated_stage_outputs(self) -> dict[str, AgentOutputBase]:
+        """Return the stage outputs that can be stored and read as one complete run."""
+        identity = AnalysisIdentity(self.ticker, self.analysis_date, self.last_completed_session)
+        outputs = self.stage_outputs()
+        for name, output in outputs.items():
+            for field, value in identity.stage_fields(name).items():
+                if getattr(output, field) != value:
+                    raise ValueError(f"{name}.{field} does not match the analysis identity")
+            if isinstance(output, (TraderOutput, PortfolioManagerOutput)) and output.trade_intent is None:
+                raise ValueError(f"{name}.trade_intent is required for a completed analysis")
+        return outputs

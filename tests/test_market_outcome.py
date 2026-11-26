@@ -145,7 +145,7 @@ def test_atr_uses_true_range_from_only_fourteen_pre_analysis_bars() -> None:
     assessment = assess_trade(_record(), bars, horizon_days=1)
 
     assert assessment is not None
-    assert assessment.atr_threshold == pytest.approx((11.0 + 13 * 2.0) / 14 / 110.0)
+    assert assessment.daily_atr_pct == pytest.approx((11.0 + 13 * 2.0) / 14 / 110.0)
     assert assessment.underlying_return == pytest.approx(3.0 / 110.0)
     assert assessment.status is AssessmentStatus.CORRECT
 
@@ -199,11 +199,11 @@ def test_horizon_one_is_available_as_soon_as_first_evaluation_session_exists() -
     assert assess_trade(_record(), _constant_atr_bars(103.0, future_count=1), horizon_days=1) is not None
 
 
-def test_atr_threshold_is_daily_range_without_multi_session_scaling() -> None:
+def test_daily_atr_pct_is_daily_range_without_multi_session_scaling() -> None:
     assessment = assess_trade(_record(), _constant_atr_bars(103.0), horizon_days=1)
 
     assert assessment is not None
-    assert assessment.atr_threshold == pytest.approx(0.02)
+    assert assessment.daily_atr_pct == pytest.approx(0.02)
 
 
 def test_atr_uses_previous_close_before_the_fourteen_range_window() -> None:
@@ -220,7 +220,7 @@ def test_atr_uses_previous_close_before_the_fourteen_range_window() -> None:
     assessment = assess_trade(_record(), bars, horizon_days=1)
 
     assert assessment is not None
-    assert assessment.atr_threshold == pytest.approx((11.0 + 13 * 2.0) / 14 / 110.0)
+    assert assessment.daily_atr_pct == pytest.approx((11.0 + 13 * 2.0) / 14 / 110.0)
 
 
 def test_atr_assessment_requires_previous_close_plus_fourteen_ranges() -> None:
@@ -276,7 +276,7 @@ def test_horizon_one_assessment_is_independent_of_later_bars(trade_intent: str) 
     assert first_session is not None
     assert first_session.horizon_days == 1
     assert first_session.underlying_return == pytest.approx(0.03)
-    assert first_session.atr_threshold == pytest.approx(0.02)
+    assert first_session.daily_atr_pct == pytest.approx(0.02)
     assert with_later_sessions == first_session
 
 
@@ -323,7 +323,7 @@ def test_horizon_one_values_overnight_holdings_without_forcing_time_stop(trade_i
         ("bearish", 103.0, AssessmentStatus.INCORRECT),
     ],
 )
-def test_direction_requires_movement_beyond_atr_threshold(
+def test_direction_matches_close_to_close_move(
     direction: str,
     future_close: float,
     expected: AssessmentStatus,
@@ -347,7 +347,7 @@ def test_direction_requires_movement_beyond_atr_threshold(
         ("bearish", 102.0),
     ],
 )
-def test_direction_inside_or_at_atr_boundary_is_inconclusive(
+def test_wrong_direction_inside_or_at_atr_boundary_counts_as_incorrect(
     direction: str,
     future_close: float,
 ) -> None:
@@ -358,22 +358,11 @@ def test_direction_inside_or_at_atr_boundary_is_inconclusive(
     )
 
     assert assessment is not None
-    assert assessment.status is AssessmentStatus.INCONCLUSIVE
+    assert assessment.status is AssessmentStatus.INCORRECT
 
 
-@pytest.mark.parametrize(
-    ("future_close", "expected"),
-    [
-        (98.0, AssessmentStatus.CORRECT),
-        (102.0, AssessmentStatus.CORRECT),
-        (97.0, AssessmentStatus.INCORRECT),
-        (103.0, AssessmentStatus.INCORRECT),
-    ],
-)
-def test_neutral_direction_includes_both_atr_boundaries(
-    future_close: float,
-    expected: AssessmentStatus,
-) -> None:
+@pytest.mark.parametrize("future_close", [97.0, 98.0, 100.0, 102.0, 103.0])
+def test_neutral_abstains_regardless_of_outcome(future_close: float) -> None:
     assessment = assess_trade(
         _record(direction="neutral"),
         _constant_atr_bars(future_close),
@@ -381,7 +370,7 @@ def test_neutral_direction_includes_both_atr_boundaries(
     )
 
     assert assessment is not None
-    assert assessment.status is expected
+    assert assessment.status is AssessmentStatus.ABSTAINED
 
 
 @pytest.mark.parametrize(
@@ -516,14 +505,14 @@ def test_open_trade_does_not_fill_after_time_stop_deadline() -> None:
     [
         (103.0, 98.0, "target", 0.03, AssessmentStatus.CORRECT),
         (102.0, 97.0, "stop_loss", -0.03, AssessmentStatus.INCORRECT),
-        (103.0, 97.0, "stop_loss", -0.03, AssessmentStatus.INCORRECT),
+        (103.0, 97.0, "intraday_order_unknown", None, AssessmentStatus.INCONCLUSIVE),
     ],
 )
-def test_open_long_target_stop_and_same_day_stop_precedence(
+def test_open_long_target_stop_and_unknown_exit_order(
     high: float,
     low: float,
     expected_reason: str,
-    expected_return: float,
+    expected_return: float | None,
     expected_status: AssessmentStatus,
 ) -> None:
     assessment = assess_trade(
@@ -551,14 +540,14 @@ def test_open_long_target_stop_and_same_day_stop_precedence(
     [
         (102.0, 97.0, "target", 0.03, AssessmentStatus.CORRECT),
         (103.0, 98.0, "stop_loss", -0.03, AssessmentStatus.INCORRECT),
-        (103.0, 97.0, "stop_loss", -0.03, AssessmentStatus.INCORRECT),
+        (103.0, 97.0, "intraday_order_unknown", None, AssessmentStatus.INCONCLUSIVE),
     ],
 )
-def test_open_short_target_stop_and_same_day_stop_precedence(
+def test_open_short_target_stop_and_unknown_exit_order(
     high: float,
     low: float,
     expected_reason: str,
-    expected_return: float,
+    expected_return: float | None,
     expected_status: AssessmentStatus,
 ) -> None:
     assessment = assess_trade(
@@ -796,9 +785,9 @@ def test_unfilled_reduction_does_not_create_a_residual_position_exit(horizon: in
 
 @pytest.mark.parametrize(
     ("high", "low", "reason", "price"),
-    [(110.0, 99.0, "target", 110.0), (101.0, 90.0, "stop_loss", 90.0), (110.0, 90.0, "stop_loss", 90.0)],
+    [(110.0, 99.0, "target", 110.0), (101.0, 90.0, "stop_loss", 90.0), (110.0, 90.0, "intraday_order_unknown", None)],
 )
-def test_residual_price_exit_precedes_time_stop(high: float, low: float, reason: str, price: float) -> None:
+def test_residual_price_exit_precedes_time_stop(high: float, low: float, reason: str, price: float | None) -> None:
     assessment = assess_trade_in_window(
         _record(trade_intent="reduce_long", execution_price=100.0, target_price=110.0, stop_loss=90.0, time_stop_days=1),
         _position_window(_execution_bars([(100.0, high, low, 100.0)] * 5), horizon=5),
@@ -883,3 +872,11 @@ def test_hold_is_direction_only_and_does_not_fake_zero_return() -> None:
     assert assessment.filled is False
     assert assessment.strategy_return is None
     assert "hold" in " ".join(assessment.limitations).lower()
+
+
+def test_target_touched_possibly_before_fill_has_no_definite_return():
+    plan = _record(trade_intent="open_long", execution_price=100, target_price=105, stop_loss=90)
+    outcome = assess_trade(plan, _execution_bars([(108, 109, 99, 101)]), horizon_days=1)
+    assert outcome.filled
+    assert outcome.exit_reason == "intraday_order_unknown"
+    assert outcome.strategy_return is None

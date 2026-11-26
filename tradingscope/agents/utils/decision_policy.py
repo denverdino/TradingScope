@@ -4,6 +4,7 @@ NEXT_SESSION_FORECAST_CONTRACT = (
     "本次预测仅覆盖下一实际交易日（目标交易日，即分析日期当日或之后的首个交易日），预测截至目标交易日收盘；"
     "遇周末或休市顺延，不按自然日计。预测与评估窗口均为1个交易日。"
     "方向以最近完成交易日收盘到目标交易日收盘的价格变化为准，包含隔夜跳空，而非仅开盘到收盘的日内变化。"
+    "看多预测收涨，看空预测收跌；中性表示没有给出涨跌方向，不计入涨跌命中率。"
     "后续交易日的预测必须重新分析，不得延用本次预测。"
 )
 
@@ -49,6 +50,6 @@ EXECUTION_PLAN_DECISION_POLICY = """
 - `open_short`：给出代表入场价和完整入场区间、目标、止损、`time_stop_days`；目标低于区间下沿，止损高于区间上沿，`position_advice` 必须是 `light/medium/heavy`。
 - `reduce_long`：减仓不等于看跌，`action` 必须为 `sell`，`direction` 可为 `bullish/neutral/bearish`，由短期价格证据决定；不得为了通过校验改为 `hold` 或伪造看跌判断。给出减仓代表价和完整执行区间；若减仓后仍有仓位（`position_advice != none`），还要给出高于区间的剩余仓位目标、低于区间的防守止损和 `time_stop_days`；无剩余仓位时 `time_stop_days` 留空。
 - `close_long` 与 `cover_short`：给出代表成交价和完整执行区间，`position_advice` 必须为 `none`；退出后没有剩余仓位，不得虚构目标价或止损价，无剩余仓位时 `time_stop_days` 留空。
-- `hold`：无仓位观望时无需填写执行价格或 `time_stop_days`；持有现有仓位时必须给出目标、止损和 `time_stop_days`，但不得把条件单伪装成当前开仓意图。
+- `hold`：无仓位观望时无需填写执行价格或 `time_stop_days`；持有现有仓位时必须给出实际持仓方向 `position_side`（long 或 short）、目标、止损和 `time_stop_days`。预测涨跌独立于持仓方向。多头目标高于止损，空头目标低于止损。空仓及其他交易意图的 `position_side` 留空。
 - 入场/执行区间必须覆盖现实可成交位置并支持分批执行。所有调整都要说明证据来源、反证和失效条件；不得通过不现实价格凑盈亏比。
 """

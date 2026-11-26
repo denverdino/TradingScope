@@ -28,6 +28,7 @@ def test_main_owns_tracing_lifecycle():
 
 def test_cli_no_model_context_is_created():
     store = Mock()
+    store.list_records.return_value = []
     evaluator = Mock()
     evaluator.run.return_value = []
     with (
@@ -38,7 +39,7 @@ def test_cli_no_model_context_is_created():
         evaluate_module._run(["AAPL"], None, None)
     context.assert_not_called()
     factory.assert_called_once_with(store, results_dir=None, dry_run=False)
-    evaluator.run.assert_called_once_with(["AAPL"], analysis_date=None)
+    evaluator.run.assert_called_once_with(["AAPL"], analysis_date=None, raise_on_error=True)
 
 
 def test_no_mature_results_are_reported():
@@ -87,3 +88,20 @@ def test_email_contains_only_deterministic_results():
 def test_backfill_option_is_no_longer_supported():
     with patch("sys.argv", ["evaluate", "--tickers", "AAPL", "--date", "2026-07-14", "--backfill"]), pytest.raises(SystemExit):
         evaluate_module._main()
+
+
+def test_explicit_date_retry_renders_stored_results_and_can_retry_delivery():
+    from tests.support.evaluation import completed_run
+
+    records = _records()
+    store = Mock()
+    store.list_records.return_value = records
+    with (
+        patch("tradingscope.agents.evaluation.oss_store.default_evaluation_store", return_value=store),
+        patch("tradingscope.agents.evaluation.evaluator.AnalysisEvaluator") as evaluator,
+        patch("tradingscope.utils.oss_structured_output_reader.fetch_completed_manifest", return_value=completed_run().manifest),
+        patch.object(evaluate_module, "_send_evaluation_email") as send,
+    ):
+        evaluator.return_value.run.return_value = []
+        evaluate_module._run(["AAPL"], "2026-07-14", None, email_to=["test@example.com"])
+    assert send.call_args.args[0] == records

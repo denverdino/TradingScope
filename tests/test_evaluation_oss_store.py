@@ -1,5 +1,6 @@
 """Offline tests for evaluation record stores and completed-run ingestion."""
 
+import json
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -26,8 +27,25 @@ def test_local_store_round_trip_and_write_once(tmp_path):
         store.write(record)
 
 
+def test_previous_scoring_record_is_preserved_and_does_not_block_rescoring(tmp_path):
+    store = LocalEvaluationStore(tmp_path)
+    record = evaluation_record()
+    key = record_key(record)
+    archive = tmp_path / key.replace("/v3/", "/v2/")
+    archive.parent.mkdir(parents=True)
+    previous = record.model_copy(update={"scoring_version": "v2"})
+    archive.write_text(previous.model_dump_json())
+    assert not store.exists(key)
+    store.write(record)
+    assert store.list_records() == [record]
+    assert type(record).model_validate_json(archive.read_bytes()) == previous
+    with pytest.raises(ValueError, match="Archived scoring versions"):
+        store.write(previous)
+
+
 @pytest.mark.asyncio
-async def test_local_completed_run_can_be_evaluated_end_to_end(tmp_path):
+@pytest.mark.parametrize("legacy_identities", [False, True])
+async def test_local_completed_run_can_be_evaluated_end_to_end(tmp_path, legacy_identities):
     from datetime import datetime, timezone
 
     from tests.support.evaluation import ANALYSIS_DATE, FakeMarketData
@@ -42,8 +60,20 @@ async def test_local_completed_run_can_be_evaluated_end_to_end(tmp_path):
     ):
         clock.now.return_value = fixed
         await uploader.persist_analysis_result(_analysis_result())
+        if legacy_identities:
+            path = next(tmp_path.glob("data/*/AAPL/runs/*/full_report.json"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["analysts"]["market"]["agent_name"] = "MarketAnalyst"
+            data["analysts"]["fundamentals"].update(
+                agent_name="FundamentalsAnalyst",
+                ticker="未提供（素材未含股票代码）",
+            )
+            data["portfolio_manager"]["agent_name"] = "风险管理委员会主席（Portfolio Manager）"
+            path.write_text(json.dumps(data), encoding="utf-8")
         run = fetch_completed_run(ANALYSIS_DATE.isoformat(), "AAPL", results_dir=str(tmp_path))
         assert len(run.outputs) == 7
+        assert run.outputs["fundamentals_analyst"].ticker == "AAPL"
+        assert run.outputs["portfolio_manager"].agent_name == "portfolio_manager"
         data = FakeMarketData(market_bars(flat_future([105.0] * 5)))
         evaluator = AnalysisEvaluator(LocalEvaluationStore(tmp_path), results_dir=str(tmp_path), market_data=data, clock=lambda: EVALUATED_AT)
         records = evaluator.run(["AAPL"], analysis_date=ANALYSIS_DATE.isoformat())
@@ -63,7 +93,7 @@ def test_mutable_aliases_cannot_contaminate_the_run_bundle():
 
 
 def test_key_includes_run_id_and_horizon():
-    assert evaluation_key("2026-07-14", "AAPL", "uuid", 1) == "tradingscope-evaluations/2026-07-14/AAPL/uuid/h1.json"
+    assert evaluation_key("2026-07-14", "AAPL", "uuid", 1) == "tradingscope-evaluations/v3/2026-07-14/AAPL/uuid/h1.json"
     for horizon in (3, 5):
         with pytest.raises(ValueError, match="allowed horizons are 1"):
             evaluation_key("2026-07-14", "AAPL", "uuid", horizon)
@@ -119,10 +149,21 @@ def test_current_manifest_requires_all_seven_valid_stages():
         assert fetch_completed_run("2026-07-14", "AAPL") is None
 
 
-def test_wrong_ticker_stage_is_not_associated_with_another_run():
+@pytest.mark.parametrize(
+    "invalid_identity",
+    [
+        {"ticker": "MSFT"},
+        {"agent_name": "MarketAnalyst"},
+        {"analysis_date": "2026-07-15"},
+        {"last_completed_session": "2026-07-12"},
+    ],
+)
+def test_legacy_metadata_does_not_hide_conflicting_stage_identity(invalid_identity):
     initial = completed_run().manifest.model_dump(mode="json")
     stages = {"runs/run-1/full_report": _analysis_result().model_dump(mode="json")}
-    stages["runs/run-1/full_report"]["analysts"]["news"]["ticker"] = "MSFT"
+    stage = stages["runs/run-1/full_report"]["analysts"]["fundamentals"]
+    stage.update(agent_name="FundamentalsAnalyst", ticker="未提供（素材未含股票代码）")
+    stage.update(invalid_identity)
     with patch(
         "tradingscope.utils.oss_structured_output_reader.fetch_structured_output",
         side_effect=lambda _date, _ticker, agent: initial if agent == "manifest" else stages.get(agent),

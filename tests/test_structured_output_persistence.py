@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tests.test_output_models import _all_outputs
-from tradingscope.agents.output import AnalysisResult, AnalystOutputs
+from tradingscope.agents.output import AnalysisResult, AnalystOutputs, TradeIntent
 from tradingscope.utils import oss_report_uploader
 from tradingscope.utils import oss_structured_output_uploader as structured_uploader
 from tradingscope.utils.oss_structured_output_uploader import (
@@ -34,6 +34,7 @@ def local_results_dir(tmp_path):
 @pytest.fixture
 def analysis_result() -> AnalysisResult:
     market, fundamentals, news, social, research, trader, portfolio = _all_outputs()
+    trader.trade_intent = portfolio.trade_intent = TradeIntent.HOLD
     return AnalysisResult(
         schema_version="3.0",
         ticker="AAPL",
@@ -355,6 +356,19 @@ async def test_persistence_serializes_full_v3_result(analysis_result: AnalysisRe
         await persist_analysis_result(analysis_result)
 
     assert json.loads(captured["full_report"])["schema_version"] == "3.0"
+
+
+@pytest.mark.asyncio
+async def test_persistence_rejects_inconsistent_identity_before_writing_a_completion_manifest(analysis_result: AnalysisResult, tmp_path) -> None:
+    analysis_result.analysts.fundamentals.ticker = "not provided"
+
+    with (
+        patch.object(structured_uploader, "_get_client", return_value=None),
+        pytest.raises(ValueError, match=r"fundamentals_analyst\.ticker"),
+    ):
+        await persist_analysis_result(analysis_result)
+
+    assert not (tmp_path / "data").exists()
 
 
 @pytest.mark.asyncio

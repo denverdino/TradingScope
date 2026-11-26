@@ -43,6 +43,7 @@ dependencies = [
     "pytdx>=1.8.6",
     "markdown>=3.4.0",
     "alibabacloud-oss-v2>=1.2.0",
+    "exchange-calendars>=4.11,<5",
 ]
 
 [project.optional-dependencies]

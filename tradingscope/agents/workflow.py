@@ -21,6 +21,7 @@ from .analysts.news_analyst import create_news_analyst_agent
 from .analysts.social_media_analyst import create_social_media_analyst_agent
 from .managers.research_manager import create_research_manager_agent
 from .output import (
+    AnalysisIdentity,
     AnalysisResult,
     AnalystOutputs,
     FundamentalsAnalystOutput,
@@ -66,9 +67,15 @@ async def analyze(ticker: str, analysis_date: str | None = None) -> AnalysisResu
 async def _run_analysis(ticker: str, context: AgentContext, workflow_analysis_date: str) -> AnalysisResult:
     """Execute one initialized and persistence-guarded workflow run."""
 
+    identity = AnalysisIdentity(
+        ticker=ticker,
+        analysis_date=_as_date(workflow_analysis_date),
+        last_completed_session=_as_date(context.last_completed_session),
+    )
     structured_runner = StructuredAgentRunner(
         context.non_thinking_model,
         usage_collector=context.cache_usage,
+        identity=identity,
     )
 
     market_analyst = create_market_analyst_agent(context=context)
@@ -173,9 +180,9 @@ async def _run_analysis(ticker: str, context: AgentContext, workflow_analysis_da
 
     result = AnalysisResult(
         schema_version="3.0",
-        ticker=ticker,
-        analysis_date=_as_date(context.analysis_date),
-        last_completed_session=_as_date(context.last_completed_session),
+        ticker=identity.ticker,
+        analysis_date=identity.analysis_date,
+        last_completed_session=identity.last_completed_session,
         analysts=AnalystOutputs(
             market=market,
             fundamentals=fundamentals,

@@ -36,9 +36,10 @@ def test_small_sample_suppresses_rates():
 
 
 def test_hit_rate_excludes_inconclusive_but_reports_its_share():
-    cell = _cell(_track([_record()] * 6 + [_record(95.0)] * 3 + [_record(100.5)]))
+    cell = _cell(_track([_record()] * 6 + [_record(95.0)] * 3 + [_record(100.0)]))
     assert cell.direction.n == 10
-    assert cell.direction.hit_rate == 6 / 9
+    assert cell.direction.hit_rate is None
+    assert cell.direction.correct == 6 and cell.direction.decided == 9
     assert cell.direction.inconclusive_share == 0.1
     assert cell.calibration[-1].skill.n == 10
 
@@ -63,10 +64,10 @@ def test_unscheduled_shocks_are_excluded_from_direction_but_not_risk():
     assert cell.risk.mean_strategy_return is not None
 
 
-def test_scheduled_shock_counts_in_direction_skill():
+def test_historical_release_without_schedule_evidence_is_excluded_from_direction_skill():
     cell = _cell(_track([_record(120.0, earnings=[PREMARKET_RELEASE])] * 10))
-    assert cell.direction.n == 10
-    assert cell.direction.hit_rate == 1.0
+    assert cell.direction.n == 0
+    assert cell.direction.hit_rate is None
 
 
 def test_incompatible_trade_intents_are_not_pooled_into_one_return():
@@ -178,3 +179,43 @@ def test_attribution_compares_agreed_and_disagreed_portfolio_calls():
     assert news.disagreed.n == 0
     assert market.agreed.n == 0
     assert market.disagreed.hit_rate == 1.0
+
+
+def test_track_record_scores_the_forecast_with_a_matched_always_bullish_baseline():
+    record = build_evaluation_record(
+        completed_run(direction="bullish", action="buy"),
+        market_bars(flat_future([103])),
+        "XLK",
+        market_bars(flat_future([106])),
+        [],
+        1,
+        evaluated_at=EVALUATED_AT,
+    )
+    cell = _cell(_track([record] * 10))
+    assert cell.direction.correct == 10
+    assert cell.direction.always_bullish_correct == 10
+    assert cell.direction.always_bearish_correct == 0
+
+
+def test_abstentions_do_not_unlock_hit_rate():
+    records = [_record()] + [_record(run=completed_run(direction="neutral"))] * 13
+    skill = _cell(_track(records)).direction
+    assert skill.hit_rate is None
+    assert skill.abstained == 13
+    assert skill.decided == 1
+
+
+def test_reduction_only_reports_avoided_loss_of_the_sold_portion():
+    run = completed_run(
+        action="sell",
+        direction="bearish",
+        portfolio_updates={
+            "trade_intent": "reduce_long",
+            "position_advice": "none",
+            "price_plan": {"execution_price": 100},
+        },
+    )
+    risk = _cell(_track([_record(90, run=run)] * 10)).risk
+    assert risk.mean_strategy_return == pytest.approx(0.10)
+    assert risk.stop_rate is None
+    assert risk.return_performance[0].return_basis == "exit_relative_performance"

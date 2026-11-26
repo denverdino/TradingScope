@@ -1,6 +1,6 @@
 """Write-once storage of evaluation records in OSS or a local directory.
 
-Records live at ``tradingscope-evaluations/<analysis_date>/<ticker>/<run_id>/h<horizon>.json``.
+Records live at ``tradingscope-evaluations/<scoring_version>/<analysis_date>/<ticker>/<run_id>/h<horizon>.json``.
 A record's existence marks that run and horizon as evaluated.
 """
 
@@ -15,11 +15,11 @@ from uuid import uuid4
 
 from tradingscope.default_config import DEFAULT_CONFIG
 
-from .models import EvaluationRecord
+from .models import SCORING_VERSION, EvaluationRecord
 
 logger = logging.getLogger(__name__)
 
-EVALUATION_KEY_PREFIX = "tradingscope-evaluations"
+EVALUATION_KEY_PREFIX = f"tradingscope-evaluations/{SCORING_VERSION}"
 
 
 def evaluation_key(analysis_date: str, ticker: str, run_id: str, horizon: int) -> str:
@@ -33,6 +33,8 @@ def evaluation_key(analysis_date: str, ticker: str, run_id: str, horizon: int) -
 
 
 def record_key(record: EvaluationRecord) -> str:
+    if record.scoring_version != SCORING_VERSION:
+        raise ValueError("Archived scoring versions cannot be written to the current store")
     return evaluation_key(record.analysis_date.isoformat(), record.ticker, record.run_id, record.horizon)
 
 
@@ -75,7 +77,7 @@ class LocalEvaluationStore:
     def list_records(self, tickers: Iterable[str] | None = None) -> list[EvaluationRecord]:
         wanted = set(tickers) if tickers is not None else None
         records = []
-        for path in sorted((self._root / EVALUATION_KEY_PREFIX).glob("*/*/*/h*.json")):
+        for path in sorted((self._root / EVALUATION_KEY_PREFIX).glob("*/*/*/h1.json")):
             if wanted is not None and path.parent.parent.name not in wanted:
                 continue
             records.append(EvaluationRecord.model_validate_json(path.read_text(encoding="utf-8")))
@@ -113,8 +115,8 @@ class OSSEvaluationStore:
         records = []
         for page in self._client.list_objects_v2_paginator().iter_page(request):
             for item in page.contents or []:
-                parts = item.key.split("/")
-                if len(parts) != 5 or (wanted is not None and parts[2] not in wanted):
+                parts = item.key.removeprefix(f"{EVALUATION_KEY_PREFIX}/").split("/")
+                if len(parts) != 4 or parts[3] != "h1.json" or (wanted is not None and parts[1] not in wanted):
                     continue
                 response = self._client.get_object(oss.GetObjectRequest(bucket=self._bucket, key=item.key))
                 records.append(EvaluationRecord.model_validate_json(response.body.content))

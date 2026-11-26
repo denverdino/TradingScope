@@ -7,7 +7,7 @@ from html import escape
 from typing import Sequence
 
 from .models import EvaluationRecord, StageEvaluation, effective_return_basis
-from .track_record import ALL_TICKERS, TrackRecord
+from .track_record import DirectionSkill, TrackRecord
 
 STAGE_LABELS = {
     "market_analyst": "市场分析师",
@@ -17,6 +17,18 @@ STAGE_LABELS = {
     "research_manager": "研究经理",
     "trader": "交易员",
     "portfolio_manager": "投资组合经理",
+}
+
+DIRECTIONS = {"bullish": "看多", "bearish": "看空", "neutral": "中性"}
+DIRECTION_RESULTS = {"correct": "正确", "incorrect": "错误", "abstained": "未给出涨跌方向", "inconclusive": "收平"}
+TRADE_INTENTS = {"open_long": "开多", "open_short": "开空", "reduce_long": "减多", "close_long": "平多", "cover_short": "平空"}
+EXIT_REASONS = {
+    "horizon": "收盘估值（未退出）",
+    "target": "止盈",
+    "stop_loss": "止损",
+    "time_stop": "到期退出",
+    "execution": "成交",
+    "intraday_order_unknown": "日内顺序不明",
 }
 
 
@@ -32,14 +44,26 @@ def _trade_summary(stage: StageEvaluation) -> str:
     trade = stage.trade
     if trade is None:
         return "-"
-    basis = effective_return_basis(trade)
-    outcome = "收盘估值（未退出）" if trade.exit_reason == "horizon" else f"退出={trade.exit_reason or '-'}"
-    summary = f"{trade.trade_intent or '-'} {trade.status} {outcome} {basis}={_percent(trade.strategy_return)}"
+    if trade.trade_intent == "hold":
+        if trade.status == "no_position":
+            return "空仓观望"
+        if not trade.simulated:
+            return "持有原仓位（方向或保护价位信息不足）"
+        side = "既有多头" if trade.position_side == "long" else "既有空头"
+        if trade.exit_reason == "intraday_order_unknown":
+            return f"{side}，止盈止损均触及，日内顺序不明"
+        return f"{side}，{EXIT_REASONS[trade.exit_reason]} {trade.outcome_price:.2f}，相对前收 {_percent(trade.strategy_return)}"
+    if not trade.filled:
+        return f"{TRADE_INTENTS[trade.trade_intent]}未成交"
+    fill = f"{TRADE_INTENTS[trade.trade_intent]}模拟成交价 {trade.fill_price:g}"
+    if trade.exit_reason == "intraday_order_unknown":
+        return f"{fill}，日线无法确定退出顺序，收益未知"
+    basis = "持仓收益" if effective_return_basis(trade) == "position_return" else "已执行部分相对继续持有"
+    summary = f"{fill}，{EXIT_REASONS.get(trade.exit_reason, '-')}，{basis} {_percent(trade.strategy_return)}"
     if trade.residual_exit_reason is not None:
-        residual = "收盘估值（未退出）" if trade.residual_exit_reason == "horizon" else trade.residual_exit_reason
-        summary += f"；剩余仓位={residual}@{trade.residual_exit_date}，价格={trade.residual_exit_price}"
-    if trade.limitations:
-        summary += "；限制：" + "；".join(trade.limitations)
+        summary += f"，剩余仓位{EXIT_REASONS[trade.residual_exit_reason]}"
+        if trade.residual_exit_price is not None:
+            summary += f" {trade.residual_exit_price:g}"
     return summary
 
 
@@ -57,8 +81,8 @@ def record_headline(record: EvaluationRecord) -> str:
     return (
         f"[{record.ticker}|{record.analysis_date.isoformat()}|{record.horizon}交易日|{market.sample_class.value}] "
         f"评估交易日：{record.horizon_end_session.isoformat()} 标的{_percent(market.underlying_return)} 基准{market.benchmark_symbol}{_percent(market.benchmark_return)} "
-        f"超额{_percent(market.excess_return)} PM方向={portfolio.direction if portfolio else '-'}"
-        f"/{portfolio.excess_direction_status if portfolio else '-'} 交易={_trade_summary(portfolio) if portfolio else '-'} 冲击={_shock_summary(record)}"
+        f"超额{market.excess_return * 100:+.2f}个百分点 PM方向={DIRECTIONS[portfolio.direction] if portfolio else '-'}"
+        f"/{DIRECTION_RESULTS[portfolio.direction_status] if portfolio else '-'} 交易={_trade_summary(portfolio) if portfolio else '-'} 冲击={_shock_summary(record)}"
     )
 
 
@@ -77,15 +101,17 @@ def render_records_html(records: Sequence[EvaluationRecord]) -> str:
                 parts.append(
                     f"<h4>[{record.horizon}交易日|{market.sample_class.value}] 评估交易日：{record.horizon_end_session.isoformat()}，"
                     f"标的 {_percent(market.underlying_return)}，"
-                    f"基准 {escape(market.benchmark_symbol)} {_percent(market.benchmark_return)}，超额 {_percent(market.excess_return)}，"
+                    f"基准 {escape(market.benchmark_symbol)} {_percent(market.benchmark_return)}，超额 {market.excess_return * 100:+.2f} 个百分点，"
                     f"冲击：{escape(_shock_summary(record))}</h4>"
                 )
-                parts.append("<table><tr><th>角色</th><th>方向</th><th>置信度</th><th>原始判定</th><th>超额判定</th><th>交易模拟</th></tr>")
+                parts.append("<table><tr><th>角色</th><th>方向</th><th>置信度</th><th>个股方向判定</th><th>交易模拟</th></tr>")
                 for stage in record.stages:
+                    details = ""
+                    if stage.trade and stage.trade.limitations:
+                        details = "<details><summary>模拟假设</summary>" + escape(" ".join(stage.trade.limitations)) + "</details>"
                     parts.append(
-                        f"<tr><td>{STAGE_LABELS.get(stage.stage, escape(stage.stage))}</td><td>{escape(stage.direction)}</td>"
-                        f"<td>{stage.confidence:.0%}</td><td>{escape(stage.direction_status)}</td>"
-                        f"<td>{escape(stage.excess_direction_status)}</td><td>{escape(_trade_summary(stage))}</td></tr>"
+                        f"<tr><td>{STAGE_LABELS.get(stage.stage, escape(stage.stage))}</td><td>{DIRECTIONS[stage.direction]}</td>"
+                        f"<td>{stage.confidence:.0%}</td><td>{DIRECTION_RESULTS[stage.direction_status]}</td><td>{escape(_trade_summary(stage))}{details}</td></tr>"
                     )
                 parts.append("</table>")
     return "\n".join(parts)
@@ -95,40 +121,45 @@ def _return_summary(cell) -> str:
     if cell.risk is None:
         return "-"
     return (
-        "；".join(
-            f"{item.trade_intent}/{item.return_basis} n={item.n} 均值={_percent(item.mean_strategy_return)}"
-            f" 对标的差值={_percent(item.mean_strategy_minus_underlying)}"
-            for item in cell.risk.return_performance
-        )
+        "；".join(f"{item.trade_intent}/{item.return_basis} n={item.n} 均值={_percent(item.mean_strategy_return)}" for item in cell.risk.return_performance)
         or "-"
     )
 
 
+def _skill_summary(skill: DirectionSkill) -> str:
+    return (
+        f"样本={skill.n} 已评分={skill.decided}/{skill.n} 中性={skill.abstained} 收平未评分={skill.inconclusive} "
+        f"命中={skill.correct}/{skill.decided}（{_rate(skill.hit_rate)}） 同样本始终看多={skill.always_bullish_correct}/{skill.decided} "
+        f"始终看空={skill.always_bearish_correct}/{skill.decided}"
+    )
+
+
 def render_track_record_text(track_record: TrackRecord) -> str:
-    lines = [f"Track Record（n < {track_record.min_samples} 时不显示比率）"]
+    lines = [f"Track Record（分母少于 {track_record.min_samples} 时仅列计数）"]
     for cell in track_record.cells:
-        lines.append(f"{cell.scope}/{cell.stage}/h{cell.horizon} n={cell.direction.n} 方向命中率={_rate(cell.direction.hit_rate)}")
+        lines.append(f"{cell.scope}/{cell.stage}/h{cell.horizon} {_skill_summary(cell.direction)}")
         for bucket in cell.calibration:
-            lines.append(
-                f"置信度 [{bucket.lower:.0%}, {bucket.upper if bucket.upper is not None else '1 inclusive'}) "
-                f"n={bucket.skill.n} 命中率={_rate(bucket.skill.hit_rate)}"
-            )
+            upper = f"{bucket.upper:.0%})" if bucket.upper is not None else "100%]"
+            lines.append(f"置信度 [{bucket.lower:.0%}, {upper} {_skill_summary(bucket.skill)}")
         if cell.risk is not None:
-            lines.append(f"成交率={_rate(cell.risk.fill_rate)} 剩余仓位止损率={_rate(cell.risk.residual_stop_rate)} {_return_summary(cell)}")
+            lines.append(
+                f"模拟成交={cell.risk.filled}/{cell.risk.n} 退出顺序未知={cell.risk.ambiguous_exits} 剩余仓位顺序未知={cell.risk.ambiguous_residual_exits} "
+                f"既有仓位已评估={cell.risk.positioned_holds_assessed} 既有仓位止损={cell.risk.held_stop_losses} 既有仓位信息不足={cell.risk.positioned_holds_unassessed} 剩余仓位止损率={_rate(cell.risk.residual_stop_rate)} {_return_summary(cell)}"
+            )
     return "\n".join(lines)
 
 
 def render_track_record_html(track_record: TrackRecord) -> str:
     parts = [
         f"<h2>Track Record（样本少于 {track_record.min_samples} 时只显示 n）</h2>",
-        "<table><tr><th>范围</th><th>角色</th><th>周期</th><th>干净样本 n</th><th>方向命中率</th><th>inconclusive 占比</th>"
+        "<table><tr><th>范围</th><th>角色</th><th>周期</th><th>个股方向与基线（干净样本）</th><th>开仓/剩余仓位顺序未知数</th><th>既有仓位（已评估 / 止损 / 信息不足）</th>"
         "<th>交易 n</th><th>成交率</th><th>止损率</th><th>剩余仓位止损率</th><th>分口径收益（非完整持仓收益）</th></tr>",
     ]
     for cell in track_record.cells:
         risk = cell.risk
         parts.append(
-            f"<tr><td>{escape(cell.scope)}</td><td>{STAGE_LABELS.get(cell.stage, escape(cell.stage))}</td><td>{cell.horizon}交易日</td><td>{cell.direction.n}</td>"
-            f"<td>{_rate(cell.direction.hit_rate)}</td><td>{_rate(cell.direction.inconclusive_share)}</td>"
+            f"<tr><td>{escape(cell.scope)}</td><td>{STAGE_LABELS.get(cell.stage, escape(cell.stage))}</td><td>{cell.horizon}交易日</td><td>{_skill_summary(cell.direction)}</td>"
+            f"<td>{f'{risk.ambiguous_exits} / {risk.ambiguous_residual_exits}' if risk else '-'}</td><td>{f'{risk.positioned_holds_assessed} / {risk.held_stop_losses} / {risk.positioned_holds_unassessed}' if risk else '-'}</td>"
             f"<td>{risk.n if risk else '-'}</td><td>{_rate(risk.fill_rate) if risk else '-'}</td>"
             f"<td>{_rate(risk.stop_rate) if risk else '-'}</td><td>{_rate(risk.residual_stop_rate) if risk else '-'}</td>"
             f"<td>{escape(_return_summary(cell))}</td></tr>"
@@ -139,7 +170,7 @@ def render_track_record_html(track_record: TrackRecord) -> str:
             upper = f"{bucket.upper:.0%})" if bucket.upper is not None else "100%]"
             parts.append(
                 f"<tr><td>{escape(cell.scope)}/{escape(cell.stage)}/{cell.horizon}交易日</td>"
-                f"<td>[{bucket.lower:.0%}, {upper}</td><td>{bucket.skill.n}</td><td>{_rate(bucket.skill.hit_rate)}</td></tr>"
+                f"<td>[{bucket.lower:.0%}, {upper}</td><td>{bucket.skill.n}</td><td>{_skill_summary(bucket.skill)}</td></tr>"
             )
     parts.extend(
         ["</table>", "<h3>PM 与分析师方向一致性（非因果归因）</h3><table><tr><th>范围/周期/分析师</th><th>一致 n/命中率</th><th>不一致 n/命中率</th></tr>"]
@@ -147,7 +178,7 @@ def render_track_record_html(track_record: TrackRecord) -> str:
     for item in track_record.attribution:
         parts.append(
             f"<tr><td>{escape(item.scope)}/{item.horizon}交易日/{escape(item.analyst_stage)}</td>"
-            f"<td>{item.agreed.n}/{_rate(item.agreed.hit_rate)}</td><td>{item.disagreed.n}/{_rate(item.disagreed.hit_rate)}</td></tr>"
+            f"<td>{_skill_summary(item.agreed)}</td><td>{_skill_summary(item.disagreed)}</td></tr>"
         )
     parts.append("</table>")
     return "\n".join(parts)

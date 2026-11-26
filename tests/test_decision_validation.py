@@ -696,3 +696,17 @@ def test_valid_generated_plan_passes_policy_validation() -> None:
     )
 
     validate_generated_output(trader)
+
+
+@pytest.mark.parametrize("index", [5, 6])
+def test_new_positioned_hold_requires_side_consistent_with_protection(index):
+    from tradingscope.agents.utils.decision_validation import GeneratedOutputPolicyError, validate_generated_output
+
+    output = _with_decision(
+        _all_outputs()[index], direction="bearish", action="hold", confidence=0.5, position_advice="light", price_plan={"target_price": 105, "stop_loss": 98}
+    )
+    with pytest.raises(GeneratedOutputPolicyError, match="position_side"):
+        validate_generated_output(output)
+    validate_generated_output(output.model_copy(update={"position_side": "long"}))
+    with pytest.raises(GeneratedOutputPolicyError, match="position_side"):
+        validate_generated_output(output.model_copy(update={"position_side": "short"}))

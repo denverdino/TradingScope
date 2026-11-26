@@ -16,22 +16,30 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from tradingscope.agents.output import AgentOutputBase, AnalysisResult, PortfolioManagerOutput, TraderOutput
+from tradingscope.agents.output import STAGE_NAMES_BY_MODEL, AgentOutputBase, AnalysisResult
 from tradingscope.default_config import DEFAULT_CONFIG
 
 logger = logging.getLogger(__name__)
 
 _OSS_KEY_PREFIX = "tradingscope"
 
-STAGE_NAMES = (
-    "market_analyst",
-    "fundamentals_analyst",
-    "news_analyst",
-    "social_media_analyst",
-    "research_manager",
-    "trader",
-    "portfolio_manager",
-)
+STAGE_NAMES = tuple(STAGE_NAMES_BY_MODEL.values())
+
+# Display names emitted before the workflow supplied stage identities.
+_LEGACY_STAGE_NAMES = {
+    "market_analyst": ("MarketAnalyst", "市场分析师（单一分析师短期技术素材）"),
+    "fundamentals_analyst": ("FundamentalsAnalyst",),
+    "news_analyst": ("NewsAnalyst", "新闻面分析师"),
+    "social_media_analyst": ("SocialMediaAnalyst",),
+    "research_manager": ("ResearchManager",),
+    "trader": ("Trader",),
+    "portfolio_manager": ("PortfolioManager", "风险管理委员会主席（Portfolio Manager）", "风险管理委员会（Portfolio Manager）"),
+}
+_LEGACY_MISSING_FUNDAMENTALS_TICKERS = {
+    "未提供（素材未含股票代码）",
+    "未提供（素材未包含股票代码）",
+    "未知（素材未提供股票代码）",
+}
 
 
 def is_safe_path_component(value: str) -> bool:
@@ -157,22 +165,20 @@ def fetch_completed_run(date: str, ticker: str, *, results_dir: str | None = Non
         return None
     if result.ticker != ticker or result.analysis_date != manifest.analysis_date or result.last_completed_session != manifest.last_completed_session:
         return None
-    outputs = {
-        "market_analyst": result.analysts.market,
-        "fundamentals_analyst": result.analysts.fundamentals,
-        "news_analyst": result.analysts.news,
-        "social_media_analyst": result.analysts.social_media,
-        "research_manager": result.research_manager,
-        "trader": result.trader,
-        "portfolio_manager": result.portfolio_manager,
-    }
-    for name, output in outputs.items():
-        if output.ticker != ticker or output.analysis_date != manifest.analysis_date or output.agent_name != name:
-            return None
-        if output.last_completed_session != manifest.last_completed_session:
-            return None
-        if isinstance(output, (TraderOutput, PortfolioManagerOutput)) and output.trade_intent is None:
-            return None
+
+    # The manifest and immutable report agree on the analysis identity.
+    # Repair only known old representations of metadata in the parsed report.
+    for name, stage in result.stage_outputs().items():
+        if stage.agent_name in _LEGACY_STAGE_NAMES.get(name, ()):
+            stage.agent_name = name
+    if result.analysts.fundamentals.ticker in _LEGACY_MISSING_FUNDAMENTALS_TICKERS:
+        result.analysts.fundamentals.ticker = manifest.ticker
+
+    try:
+        outputs = result.validated_stage_outputs()
+    except ValueError as exc:
+        logger.warning("[OSSStructuredReader] Rejected completed report %s/%s: %s", date, ticker, exc)
+        return None
     if _validate_manifest(read(date, ticker, "manifest"), date, ticker) != manifest:
         return None
     return CompletedRun(manifest=manifest, outputs=outputs)

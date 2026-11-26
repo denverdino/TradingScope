@@ -21,7 +21,7 @@ def aligned_benchmark_bars(window: MarketWindow, benchmark_bars: Sequence[Market
 
 
 def period_return(bars: Sequence[MarketBar]) -> float:
-    return bars[-1].close / bars[0].close - 1
+    return (bars[-1].close - bars[0].close) / bars[0].close
 
 
 def detect_shock_sessions(
@@ -81,5 +81,6 @@ def _classify(session: date, earnings_dates: Sequence[datetime] | None, ticker_s
             None,
         )
         if session == reaction:
-            return ShockClass.SCHEDULED
+            # The historical release timestamp supplies no as-of publication timestamp.
+            return ShockClass.UNKNOWN
     return ShockClass.UNKNOWN if uncertain else ShockClass.UNSCHEDULED

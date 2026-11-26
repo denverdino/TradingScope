@@ -83,6 +83,8 @@ def _validate_execution_plan(output: TraderOutput | PortfolioManagerOutput) -> l
         return [_error(("trade_intent",), "new execution output requires trade_intent")]
     if intent not in ACTION_INTENTS[action]:
         return [_error(("trade_intent",), f"{action.value} action is inconsistent with {intent.value} trade_intent")]
+    if output.position_side is not None and (intent is not TradeIntent.HOLD or output.position_advice is PositionAdvice.NONE):
+        errors.append(_error(("position_side",), "only a positioned hold specifies position_side"))
 
     if action in (Action.BUY, Action.SELL) and intent is not TradeIntent.REDUCE_LONG:
         expected_direction = Direction.BULLISH if action is Action.BUY else Direction.BEARISH
@@ -122,6 +124,11 @@ def _validate_execution_plan(output: TraderOutput | PortfolioManagerOutput) -> l
                 errors.append(_error(("price_plan", field_name), f"{intent.value} must not fabricate {field_name}"))
     elif output.position_advice is not PositionAdvice.NONE:
         errors.extend(_require_fields(output, ("target_price", "stop_loss")))
+        target, stop = output.price_plan.target_price, output.price_plan.stop_loss
+        if output.position_side is None:
+            errors.append(_error(("position_side",), "positioned hold requires long or short position_side"))
+        elif target is not None and stop is not None and (target <= stop if output.position_side == "long" else target >= stop):
+            errors.append(_error(("price_plan",), "target and stop ordering must match position_side"))
         if output.time_stop_days is None:
             errors.append(_error(("time_stop_days",), "positioned hold requires time_stop_days"))
     elif output.time_stop_days is not None:

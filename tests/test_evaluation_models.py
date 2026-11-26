@@ -35,7 +35,7 @@ def test_trade_record_defaults_execution_fields():
 def test_evaluation_roundtrip_preserves_results():
     record = evaluation_record()
     assert EvaluationRecord.model_validate_json(record.model_dump_json()) == record
-    assert record.evaluation_id("portfolio_manager") == "2026-07-14/AAPL/run-1/h1/portfolio_manager"
+    assert record.evaluation_id("portfolio_manager") == "v3/2026-07-14/AAPL/run-1/h1/portfolio_manager"
 
 
 def test_evaluation_rejects_unknown_fields():

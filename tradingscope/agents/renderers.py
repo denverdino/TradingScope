@@ -129,10 +129,15 @@ def _counter_evidence(output: AgentOutputBase) -> list[str]:
     return []
 
 
+def _render_position_side(output: TraderOutput | PortfolioManagerOutput) -> str:
+    return {"long": "- **持仓方向**：多头", "short": "- **持仓方向**：空头"}.get(output.position_side, "")
+
+
 def _render_execution(output: TraderOutput | PortfolioManagerOutput) -> str:
     return _join_sections(
         f"### 交易意图\n\n- **交易意图**：{TRADE_INTENT_LABELS[output.trade_intent.value]}" if output.trade_intent else "",
         f"- **仓位建议**：{POSITION_LABELS[output.position_advice.value]}\n- **风险评分**：{output.risk_score:.2f}",
+        _render_position_side(output),
         _render_time_stop(output.time_stop_days),
         _render_price_plan(output.price_plan, output.decision.direction, output.trade_intent),
     )
@@ -333,6 +338,7 @@ def _(output: TraderOutput) -> str:
         output,
         f"### 交易计划\n\n- **交易意图**：{intent}\n- **仓位建议**：{POSITION_LABELS[output.position_advice.value]}\n"
         f"- **风险评分**：{output.risk_score:.2f}\n- **时间止损**：{time_stop}",
+        _render_position_side(output),
         f"### 入场条件\n\n{_render_list(output.entry_conditions)}",
         f"### 执行步骤\n\n{_render_list(output.execution_steps)}",
         counter_evidence=output.risk_factors,

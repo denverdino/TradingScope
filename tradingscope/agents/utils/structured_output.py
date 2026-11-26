@@ -11,7 +11,7 @@ from agentscope.exception import StructuredOutputError, ToolJSONDecodeError
 from agentscope.message import Msg, UserMsg
 from pydantic import ValidationError
 
-from tradingscope.agents.output import AgentOutputBase, MarketAnalystOutput, SocialMediaAnalystOutput
+from tradingscope.agents.output import STAGE_NAMES_BY_MODEL, AgentOutputBase, AnalysisIdentity, MarketAnalystOutput, SocialMediaAnalystOutput
 
 from .agent_utils import call_agent_with_retry
 from .decision_policy import CONCISE_ANALYSIS_OUTPUT_POLICY
@@ -46,12 +46,20 @@ class StructuredOutputValidationError(RuntimeError):
 class StructuredAgentRunner(Generic[OutputT]):
     """Run an agent draft once, then validate its structured final output."""
 
-    def __init__(self, formatter_model, max_validation_attempts: int = 3, usage_collector=None) -> None:
+    def __init__(
+        self,
+        formatter_model,
+        max_validation_attempts: int = 3,
+        usage_collector=None,
+        *,
+        identity: AnalysisIdentity | None = None,
+    ) -> None:
         if max_validation_attempts < 1:
             raise ValueError("max_validation_attempts must be at least 1")
         self._formatter_model = formatter_model
         self._max_validation_attempts = max_validation_attempts
         self._usage_collector = usage_collector
+        self._identity = identity
 
     async def _run_analysis(self, agent, prompt: Msg | None) -> Msg:
         return await call_agent_with_retry(agent, prompt)
@@ -80,6 +88,11 @@ class StructuredAgentRunner(Generic[OutputT]):
 完整保留适用的 trade_intent、持仓假设、仓位、执行价与区间、目标、止损、执行步骤、风险控制和失效条件。只精简重复叙述，不删减这些安全与执行信息，不因证据条数丢弃关键反证。
 预测仍仅覆盖下一实际交易日收盘；time_stop_days 是独立持仓管理期限，素材中的正整数（如3或5）不得强制改为1，纯退出或无仓位时仍为 null。
 """
+        identity_fields = {}
+        if self._identity is not None:
+            identity_fields = self._identity.stage_fields(STAGE_NAMES_BY_MODEL[output_model])
+            identity_text = "；".join(f"{field}={value}" for field, value in identity_fields.items())
+            conversion_instructions += f"身份字段直接使用以下工作流元数据：{identity_text}。\n"
         if issubclass(output_model, MarketAnalystOutput):
             conversion_instructions += (
                 "期权字段仅使用被采纳的OI参考位；支撑/阻力位弃用时保留有效PCR，价位数组为空，不用技术价位补齐。"
@@ -113,7 +126,10 @@ class StructuredAgentRunner(Generic[OutputT]):
                 if audit is not None:
                     date = response.content.get("analysis_date") if isinstance(response.content, dict) else None
                     audit.record("structured_response", agent=agent.name, phase="structured", attempt=attempt, content=response.content, analysis_date=date)
-                output = output_model.model_validate(response.content)
+                data = response.content
+                if identity_fields and isinstance(data, dict):
+                    data = {**data, **identity_fields}
+                output = output_model.model_validate(data)
                 validate_generated_output(output, reference_outputs)
                 return output
             except ValidationError as exc:
