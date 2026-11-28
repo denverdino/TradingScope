@@ -84,7 +84,7 @@ def _validate_execution_plan(output: TraderOutput | PortfolioManagerOutput) -> l
     if intent not in ACTION_INTENTS[action]:
         return [_error(("trade_intent",), f"{action.value} action is inconsistent with {intent.value} trade_intent")]
     if output.position_side is not None and (intent is not TradeIntent.HOLD or output.position_advice is PositionAdvice.NONE):
-        errors.append(_error(("position_side",), "only a positioned hold specifies position_side"))
+        errors.append(_error(("position_side",), f"trade_intent={intent.value}, position_advice={output.position_advice.value}: set position_side to null"))
 
     if action in (Action.BUY, Action.SELL) and intent is not TradeIntent.REDUCE_LONG:
         expected_direction = Direction.BULLISH if action is Action.BUY else Direction.BEARISH

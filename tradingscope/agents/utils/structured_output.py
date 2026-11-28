@@ -11,7 +11,17 @@ from agentscope.exception import StructuredOutputError, ToolJSONDecodeError
 from agentscope.message import Msg, UserMsg
 from pydantic import ValidationError
 
-from tradingscope.agents.output import STAGE_NAMES_BY_MODEL, AgentOutputBase, AnalysisIdentity, MarketAnalystOutput, SocialMediaAnalystOutput
+from tradingscope.agents.output import (
+    POSITION_SIDE_RULE,
+    STAGE_NAMES_BY_MODEL,
+    AgentOutputBase,
+    AnalysisIdentity,
+    MarketAnalystOutput,
+    PortfolioManagerOutput,
+    SocialMediaAnalystOutput,
+    TradeIntent,
+    TraderOutput,
+)
 
 from .agent_utils import call_agent_with_retry
 from .decision_policy import CONCISE_ANALYSIS_OUTPUT_POLICY
@@ -103,6 +113,8 @@ class StructuredAgentRunner(Generic[OutputT]):
                 "独立社交采样缺失只在 data_quality 中集中说明一次，新闻情绪代理身份也归此处，不在其他字段重复；"
                 "limitations 只写其他具体限制，没有其他限制时为空列表 []；合并素材须分开归属并保留其他限制原意。\n"
             )
+        if issubclass(output_model, (TraderOutput, PortfolioManagerOutput)):
+            conversion_instructions += POSITION_SIDE_RULE + "\n"
 
         for attempt in range(1, self._max_validation_attempts + 1):
             content = f"{conversion_instructions}\n分析素材：\n{draft_text}\n{validation_feedback}"
@@ -130,6 +142,13 @@ class StructuredAgentRunner(Generic[OutputT]):
                 if identity_fields and isinstance(data, dict):
                     data = {**data, **identity_fields}
                 output = output_model.model_validate(data)
+                if (
+                    isinstance(output, (TraderOutput, PortfolioManagerOutput))
+                    and output.trade_intent is TradeIntent.REDUCE_LONG
+                    and output.position_side == "long"
+                ):
+                    # Reducing a long already encodes the side. Keep the raw audit response intact.
+                    output = output.model_copy(update={"position_side": None})
                 validate_generated_output(output, reference_outputs)
                 return output
             except ValidationError as exc:

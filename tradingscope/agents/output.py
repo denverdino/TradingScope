@@ -253,12 +253,16 @@ class ResearchManagerOutput(AgentOutputBase):
 
 
 PositionSide = Literal["long", "short"]
+POSITION_SIDE_RULE = (
+    "仅当 trade_intent=hold 且 position_advice 为 light、medium 或 heavy 时，position_side 填实际持仓方向 long 或 short。"
+    "其余情况填 null。reduce_long 即使减仓后仍持有多头，也保留原减仓意图和剩余仓位，position_side 填 null。"
+)
 
 
 class TraderOutput(AgentOutputBase):
     trade_type: Literal["short_term"]
     position_advice: PositionAdvice
-    position_side: PositionSide | None = Field(default=None, description="持有现有仓位时填写 long 或 short，其他交易意图或空仓时留空。")
+    position_side: PositionSide | None = Field(default=None, description=POSITION_SIDE_RULE)
     risk_score: float = Field(ge=0, le=1)
     trade_intent: TradeIntent | None = None
     time_stop_days: int | None = Field(
@@ -278,7 +282,7 @@ class PortfolioManagerOutput(AgentOutputBase):
     neutral_viewpoints: list[str]
     adopted_reasoning: list[str]
     position_advice: PositionAdvice
-    position_side: PositionSide | None = Field(default=None, description="持有现有仓位时填写 long 或 short，其他交易意图或空仓时留空。")
+    position_side: PositionSide | None = Field(default=None, description=POSITION_SIDE_RULE)
     risk_score: float = Field(ge=0, le=1)
     trade_intent: TradeIntent | None = None
     time_stop_days: int | None = Field(

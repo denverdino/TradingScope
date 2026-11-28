@@ -389,6 +389,49 @@ async def test_runner_retries_generated_output_policy_failure() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("output_index", [5, 6], ids=["trader", "portfolio_manager"])
+@pytest.mark.parametrize(
+    ("side", "stop_loss", "expected_error"),
+    [
+        ("long", 95, None),
+        ("short", 95, "position_side: trade_intent=reduce_long, position_advice=light: set position_side to null"),
+        ("long", 102, "price_plan.stop_loss: long stop_loss must be below the execution range"),
+    ],
+    ids=["redundant-side", "conflicting-side", "invalid-stop"],
+)
+async def test_partial_long_reduction_preserves_plan_when_formatter_supplies_position_side(output_index, side, stop_loss, expected_error):
+    from tradingscope.agents.utils.structured_output import StructuredAgentRunner
+
+    template = _all_outputs()[output_index]
+    plan = template.model_dump(mode="json")
+    plan.update(trade_intent="reduce_long", position_advice="light", time_stop_days=3)
+    plan["decision"].update(direction="bearish", action="sell")
+    plan["price_plan"].update(execution_price=100, execution_price_low=99, execution_price_high=101, target_price=110, stop_loss=95)
+    draft = "减持已有多头，保留轻仓及剩余仓位的目标和止损。"
+    formatter = AsyncMock()
+    raw = {**plan, "position_side": side, "price_plan": {**plan["price_plan"], "stop_loss": stop_loss}}
+    if expected_error is None:
+        # The formatter would return the redundant field again on every retry.
+        formatter.generate_structured_output.return_value = SimpleNamespace(content=raw)
+    else:
+        formatter.generate_structured_output.side_effect = [SimpleNamespace(content=raw), SimpleNamespace(content=plan)]
+    runner = StructuredAgentRunner(formatter)
+    runner._run_analysis = AsyncMock(return_value=SimpleNamespace(get_text_content=lambda: draft))
+
+    result = await runner.run(SimpleNamespace(name=template.agent_name), type(template))
+
+    assert result.model_dump(mode="json") == plan
+    assert raw["position_side"] == side
+    runner._run_analysis.assert_awaited_once()
+    if expected_error is None:
+        formatter.generate_structured_output.assert_awaited_once()
+    else:
+        assert formatter.generate_structured_output.await_count == 2
+        retry = formatter.generate_structured_output.await_args.kwargs["messages"][0].get_text_content()
+        assert expected_error in retry
+
+
+@pytest.mark.asyncio
 async def test_runner_corrects_multi_session_scenario_without_regenerating_draft() -> None:
     from tradingscope.agents.utils.structured_output import StructuredAgentRunner
 
