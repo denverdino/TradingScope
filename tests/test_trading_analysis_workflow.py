@@ -89,7 +89,7 @@ def test_workflow_runs_at_most_two_tickers_after_single_evaluation() -> None:
     assert 'ticker_list=$(IFS=,; echo "${tickers[*]}")' in evaluate_command
     assert 'tradingscope.main "${{ matrix.ticker }}"' in _run_command(analyze, "Run stock analysis")
     assert workflow.get("on", workflow.get(True)) == {
-        "schedule": [{"cron": "0 0 * * *"}],
+        "schedule": [{"cron": "0 0 * * *"}, {"cron": "0 10 * * *"}],
         "workflow_dispatch": {
             "inputs": {
                 "force": {
