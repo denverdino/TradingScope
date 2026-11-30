@@ -2,8 +2,7 @@ name: Trading Analysis
 
 on:
   schedule:
-    # Daily at 08:00 and 18:00 Beijing time (UTC+8).
-    - cron: '0 0 * * *'
+    # Daily at 18:00 Beijing time (10:00 UTC).
     - cron: '0 10 * * *'
   workflow_dispatch: # Allows manual triggering
     inputs:
