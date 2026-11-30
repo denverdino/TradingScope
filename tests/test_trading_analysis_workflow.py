@@ -62,7 +62,8 @@ def test_scheduled_workflow_reports_failures_and_analyzes_unless_cancelled() -> 
     assert "|| true" not in analyze_command
     assert evaluate_command.splitlines()[-1] == ('uv run python -m tradingscope.evaluate --tickers="$ticker_list" --email-to="${{ secrets.EMAIL_TO }}"')
     assert analyze_command.strip() == (
-        "uv run python -m tradingscope.main \"${{ matrix.ticker }}\" --email-to=\"${{ secrets.EMAIL_TO }}\" ${{ inputs.force && '--force' || '' }}"
+        'uv run python -m tradingscope.main "${{ matrix.ticker }}" --email-to="${{ secrets.EMAIL_TO }}" '
+        "${{ (github.event_name == 'schedule' || inputs.force) && '--force' || '' }}"
     )
     assert analyze["needs"] == "evaluate"
     assert analyze["if"] == "${{ !cancelled() }}"
