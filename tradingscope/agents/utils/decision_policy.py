@@ -40,7 +40,14 @@ MARKET_REGIME_DECISION_POLICY = """
 - 极端超买或超卖只能提示均值回归可能性，不能替代成交量、支撑阻力、事件催化及反证审查。
 """
 
-EXECUTION_PLAN_DECISION_POLICY = """
+TRADE_EXPECTANCY_POLICY = (
+    "decision.confidence 只描述对下一交易日收盘方向的信心。不得用方向置信度代替成交后胜率或成交概率。"
+    "可根据入场、目标和止损计算盈亏比及盈亏平衡胜率，并说明费用、滑点和退出假设。"
+    "估算交易期望收益须有与入场条件、退出规则相匹配的结果概率及可核验依据。缺少依据时写“期望收益无法估计”，保留价格与盈亏比。"
+    "调整入场区间须说明新增的价格结构、流动性或执行依据，不得用方向置信度倒推区间。"
+)
+
+EXECUTION_PLAN_DECISION_POLICY = f"""
 # 六类交易意图与可执行价格规则（强制）
 
 - 入场/执行价位、目标和止损是下一实际交易日的执行与持仓管理参考，不是多日价格预测；目标价不等于目标交易日收盘预测价。
@@ -52,4 +59,5 @@ EXECUTION_PLAN_DECISION_POLICY = """
 - `close_long` 与 `cover_short`：给出代表成交价和完整执行区间，`position_advice` 必须为 `none`；退出后没有剩余仓位，不得虚构目标价或止损价，无剩余仓位时 `time_stop_days` 留空。
 - `hold`：无仓位观望时无需填写执行价格或 `time_stop_days`；持有现有仓位时必须给出实际持仓方向 `position_side`（long 或 short）、目标、止损和 `time_stop_days`。预测涨跌独立于持仓方向。多头目标高于止损，空头目标低于止损。空仓及其他交易意图的 `position_side` 留空。
 - 入场/执行区间必须覆盖现实可成交位置并支持分批执行。所有调整都要说明证据来源、反证和失效条件；不得通过不现实价格凑盈亏比。
+- {TRADE_EXPECTANCY_POLICY}
 """

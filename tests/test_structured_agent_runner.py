@@ -129,6 +129,8 @@ async def test_conversion_requests_concise_field_assignment_on_every_attempt_wit
         if output_index == 3:
             assert "独立社交采样缺失只在 data_quality 中集中说明一次" in text
             assert "limitations 只写其他具体限制" in text
+        if output_index in (5, 6):
+            assert "不得用方向置信度代替成交后胜率" in text and "期望收益无法估计" in text
 
 
 @pytest.mark.asyncio

@@ -178,6 +178,8 @@ def build_evaluation_record(
         market=MarketOutcome(
             reference_session=window.reference_bar.session_date,
             reference_close=window.reference_bar.close,
+            session_high=window.horizon_end.high,
+            session_low=window.horizon_end.low,
             daily_atr_pct=window.daily_atr_pct,
             underlying_return=underlying_return,
             benchmark_symbol=benchmark_symbol,

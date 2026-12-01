@@ -48,7 +48,7 @@ class TradeIntent(StrEnum):
 class Decision(StrictModel):
     direction: Direction
     action: Action
-    confidence: float = Field(ge=0, le=1)
+    confidence: float = Field(ge=0, le=1, description="对下一交易日收盘方向判断的信心。仅用于方向评估，不能作为订单成交概率或成交后胜率。")
     summary: str = Field(min_length=1)
     reasoning: list[str] = Field(min_length=1)
 

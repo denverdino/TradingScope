@@ -57,6 +57,7 @@ def completed_run(
     direction: str = "neutral",
     action: str = "hold",
     analyst_directions: dict[str, str] | None = None,
+    trader_updates: dict | None = None,
     portfolio_updates: dict | None = None,
     stages: tuple[str, ...] | None = None,
 ) -> CompletedRun:
@@ -72,8 +73,9 @@ def completed_run(
             data["trade_intent"] = "hold"
         if analyst_directions and name in analyst_directions:
             data["decision"].update(direction=analyst_directions[name], action="hold")
-        if name == "portfolio_manager" and portfolio_updates:
-            for key, value in portfolio_updates.items():
+        updates = {"trader": trader_updates, "portfolio_manager": portfolio_updates}.get(name)
+        if updates:
+            for key, value in updates.items():
                 if key == "price_plan":
                     data["price_plan"].update(value)
                 else:

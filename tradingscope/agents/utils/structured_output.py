@@ -24,7 +24,7 @@ from tradingscope.agents.output import (
 )
 
 from .agent_utils import call_agent_with_retry
-from .decision_policy import CONCISE_ANALYSIS_OUTPUT_POLICY
+from .decision_policy import CONCISE_ANALYSIS_OUTPUT_POLICY, TRADE_EXPECTANCY_POLICY
 from .decision_validation import GeneratedOutputPolicyError, validate_generated_output
 from .local_audit import get_audit_recorder, redact
 
@@ -114,7 +114,7 @@ class StructuredAgentRunner(Generic[OutputT]):
                 "limitations 只写其他具体限制，没有其他限制时为空列表 []；合并素材须分开归属并保留其他限制原意。\n"
             )
         if issubclass(output_model, (TraderOutput, PortfolioManagerOutput)):
-            conversion_instructions += POSITION_SIDE_RULE + "\n"
+            conversion_instructions += f"{POSITION_SIDE_RULE}\n{TRADE_EXPECTANCY_POLICY}\n"
 
         for attempt in range(1, self._max_validation_attempts + 1):
             content = f"{conversion_instructions}\n分析素材：\n{draft_text}\n{validation_feedback}"

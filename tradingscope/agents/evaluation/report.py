@@ -6,7 +6,7 @@ from collections import defaultdict
 from html import escape
 from typing import Sequence
 
-from .models import EvaluationRecord, StageEvaluation, effective_return_basis
+from .models import EvaluationRecord, MarketOutcome, StageEvaluation, effective_return_basis
 from .track_record import DirectionSkill, TrackRecord
 
 STAGE_LABELS = {
@@ -67,6 +67,59 @@ def _trade_summary(stage: StageEvaluation) -> str:
     return summary
 
 
+def _session_range(market: MarketOutcome) -> str:
+    if market.session_low is None or market.session_high is None:
+        return ""
+    return f" 日内区间 {market.session_low:.2f}–{market.session_high:.2f}"
+
+
+def _execution_cells(record: EvaluationRecord, stage: StageEvaluation | None) -> tuple[str, str, str]:
+    """Read the original order and explain its stored simulation without rescoring it."""
+    if stage is None or stage.trade is None:
+        return "—", "—", "—"
+    trade = stage.trade
+    summary = _trade_summary(stage)
+    if trade.trade_intent == "hold":
+        return "持有", "—", summary
+
+    intent = TRADE_INTENTS[trade.trade_intent]
+    if trade.filled:
+        summary += "，日线触及。盘中信号（如滞涨、放量）的触发时点和分批成交价未经验证"
+    plan = record.source_outputs[stage.stage].get("price_plan")
+    if not isinstance(plan, dict):
+        return intent, "—", summary
+    low = plan.get("execution_price_low") or plan.get("execution_price")
+    high = plan.get("execution_price_high") or plan.get("execution_price")
+    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
+        return intent, "—", summary
+    prices = f"{low:.2f}–{high:.2f}" if low != high else f"{low:.2f}"
+    prices = f"{plan.get('currency') or ''} {prices}".strip()
+
+    if trade.status == "not_filled" and record.horizon == 1:
+        market = record.market
+        if market.session_low is not None and market.session_low > high:
+            summary += f"，日低高于上沿 {market.session_low - high:.2f}"
+        elif market.session_high is not None and market.session_high < low:
+            summary += f"，日高低于下沿 {low - market.session_high:.2f}"
+    return intent, prices, summary
+
+
+def _plan_comparison(record: EvaluationRecord) -> dict[str, str]:
+    research = record.stage("research_manager")
+    trader = record.stage("trader")
+    portfolio = record.stage("portfolio_manager")
+    directions = " → ".join(DIRECTIONS[stage.direction] if stage else "—" for stage in (research, trader, portfolio))
+    trader_intent, trader_prices, trader_result = _execution_cells(record, trader)
+    pm_intent, pm_prices, pm_result = _execution_cells(record, portfolio)
+    return {
+        "股票": record.ticker,
+        "方向（研究经理 → 交易员 → 组合经理）": directions,
+        "交易意图": f"{trader_intent} → {pm_intent}",
+        "执行区间": f"{trader_prices} → {pm_prices}",
+        "模拟结果": f"交易员：{trader_result}。组合经理：{pm_result}",
+    }
+
+
 def _shock_summary(record: EvaluationRecord) -> str:
     if not record.market.shock_sessions:
         return "无"
@@ -78,11 +131,13 @@ def _shock_summary(record: EvaluationRecord) -> str:
 def record_headline(record: EvaluationRecord) -> str:
     portfolio = record.stage("portfolio_manager")
     market = record.market
+    comparison = " | ".join(f"{label}={value}" for label, value in _plan_comparison(record).items())
     return (
         f"[{record.ticker}|{record.analysis_date.isoformat()}|{record.horizon}交易日|{market.sample_class.value}] "
         f"评估交易日：{record.horizon_end_session.isoformat()} 标的{_percent(market.underlying_return)} 基准{market.benchmark_symbol}{_percent(market.benchmark_return)} "
         f"超额{market.excess_return * 100:+.2f}个百分点 PM方向={DIRECTIONS[portfolio.direction] if portfolio else '-'}"
         f"/{DIRECTION_RESULTS[portfolio.direction_status] if portfolio else '-'} 交易={_trade_summary(portfolio) if portfolio else '-'} 冲击={_shock_summary(record)}"
+        f"{_session_range(market)}\n交易员 → 组合经理 | {comparison}"
     )
 
 
@@ -102,16 +157,20 @@ def render_records_html(records: Sequence[EvaluationRecord]) -> str:
                     f"<h4>[{record.horizon}交易日|{market.sample_class.value}] 评估交易日：{record.horizon_end_session.isoformat()}，"
                     f"标的 {_percent(market.underlying_return)}，"
                     f"基准 {escape(market.benchmark_symbol)} {_percent(market.benchmark_return)}，超额 {market.excess_return * 100:+.2f} 个百分点，"
-                    f"冲击：{escape(_shock_summary(record))}</h4>"
+                    f"冲击：{escape(_shock_summary(record))}{_session_range(market)}</h4>"
                 )
-                parts.append("<table><tr><th>角色</th><th>方向</th><th>置信度</th><th>个股方向判定</th><th>交易模拟</th></tr>")
+                comparison = _plan_comparison(record)
+                headers = "".join(f"<th>{escape(label)}</th>" for label in comparison)
+                cells = "".join(f"<td>{escape(value)}</td>" for value in comparison.values())
+                parts.append(f"<table><caption>交易员 → 组合经理</caption><tr>{headers}</tr><tr>{cells}</tr></table>")
+                parts.append("<table><tr><th>角色</th><th>方向</th><th>方向置信度</th><th>个股方向判定</th><th>模拟假设</th></tr>")
                 for stage in record.stages:
                     details = ""
                     if stage.trade and stage.trade.limitations:
                         details = "<details><summary>模拟假设</summary>" + escape(" ".join(stage.trade.limitations)) + "</details>"
                     parts.append(
                         f"<tr><td>{STAGE_LABELS.get(stage.stage, escape(stage.stage))}</td><td>{DIRECTIONS[stage.direction]}</td>"
-                        f"<td>{stage.confidence:.0%}</td><td>{DIRECTION_RESULTS[stage.direction_status]}</td><td>{escape(_trade_summary(stage))}{details}</td></tr>"
+                        f"<td>{stage.confidence:.0%}</td><td>{DIRECTION_RESULTS[stage.direction_status]}</td><td>{details}</td></tr>"
                     )
                 parts.append("</table>")
     return "\n".join(parts)

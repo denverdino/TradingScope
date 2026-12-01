@@ -53,6 +53,8 @@ class ShockSession(StrictModel):
 class MarketOutcome(StrictModel):
     reference_session: date
     reference_close: float = Field(gt=0)
+    session_high: float | None = Field(default=None, gt=0)
+    session_low: float | None = Field(default=None, gt=0)
     daily_atr_pct: float = Field(ge=0)
     underlying_return: float
     benchmark_symbol: str = Field(min_length=1)

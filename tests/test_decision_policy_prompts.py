@@ -182,6 +182,7 @@ def test_market_prompt_requires_symmetric_regime_interpretation(monkeypatch) -> 
 
 def test_execution_agents_require_ranges_and_complete_directional_plans(monkeypatch) -> None:
     from tradingscope.agents.managers import portfolio_manager
+    from tradingscope.agents.output import Decision
     from tradingscope.agents.trader import trader
     from tradingscope.agents.utils.decision_policy import EXECUTION_PLAN_DECISION_POLICY
 
@@ -203,8 +204,12 @@ def test_execution_agents_require_ranges_and_complete_directional_plans(monkeypa
 
     trader_prompt = trader_capture["system_prompt"]
     portfolio_prompt = portfolio_capture["system_prompt"]
+    assert "下一交易日收盘方向" in Decision.model_json_schema()["properties"]["confidence"].get("description", "")
     for prompt in (trader_prompt, portfolio_prompt):
         assert EXECUTION_PLAN_DECISION_POLICY in prompt
+        assert "不得用方向置信度代替成交后胜率" in prompt
+        assert "盈亏平衡胜率" in prompt and "期望收益无法估计" in prompt
+        assert "调整入场区间须说明" in prompt
         assert "trade_intent" in prompt
         _assert_next_session_forecast_contract(prompt)
         assert "入场" in prompt and "目标" in prompt and "下一实际交易日" in prompt
