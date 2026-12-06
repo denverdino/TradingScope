@@ -61,10 +61,9 @@ def test_dispatched_workflow_reports_failures_and_analyzes_unless_cancelled() ->
     assert "||" not in evaluate_command
     assert "|| true" not in analyze_command
     assert evaluate_command.splitlines()[-1] == ('uv run python -m tradingscope.evaluate --tickers="$ticker_list" --email-to="${{ secrets.EMAIL_TO }}"')
-    assert analyze_command.strip() == (
-        'uv run python -m tradingscope.main "${{ matrix.ticker }}" --email-to="${{ secrets.EMAIL_TO }}" '
-        "${{ inputs.force && '--force' || '' }}"
-    )
+    command = 'uv run python -m tradingscope.main "${{ matrix.ticker }}" --email-to="${{ secrets.EMAIL_TO }}" '
+    force_arg = "${{ inputs.force && '--force' || '' }}"
+    assert analyze_command.strip() == command + force_arg
     assert analyze["needs"] == "evaluate"
     assert analyze["if"] == "${{ !cancelled() }}"
     for job in (evaluate, analyze):
