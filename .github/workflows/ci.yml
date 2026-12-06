@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches-ignore: [dot/tradingscope-trigger]
   pull_request:
 
 permissions:
