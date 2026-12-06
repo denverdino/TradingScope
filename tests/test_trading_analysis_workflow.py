@@ -1,4 +1,4 @@
-"""Tests for the scheduled trading analysis workflow."""
+"""Tests for the trading analysis and offline CI workflows."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def test_ci_runs_only_offline_quality_checks_without_secrets() -> None:
     assert "continue-on-error" not in job
 
 
-def test_scheduled_workflow_reports_failures_and_analyzes_unless_cancelled() -> None:
+def test_dispatched_workflow_reports_failures_and_analyzes_unless_cancelled() -> None:
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text())
     evaluate = workflow["jobs"]["evaluate"]
     analyze = workflow["jobs"]["analyze"]
@@ -63,7 +63,7 @@ def test_scheduled_workflow_reports_failures_and_analyzes_unless_cancelled() -> 
     assert evaluate_command.splitlines()[-1] == ('uv run python -m tradingscope.evaluate --tickers="$ticker_list" --email-to="${{ secrets.EMAIL_TO }}"')
     assert analyze_command.strip() == (
         'uv run python -m tradingscope.main "${{ matrix.ticker }}" --email-to="${{ secrets.EMAIL_TO }}" '
-        "${{ (github.event_name == 'schedule' || inputs.force) && '--force' || '' }}"
+        "${{ inputs.force && '--force' || '' }}"
     )
     assert analyze["needs"] == "evaluate"
     assert analyze["if"] == "${{ !cancelled() }}"
@@ -90,7 +90,6 @@ def test_workflow_runs_at_most_two_tickers_after_single_evaluation() -> None:
     assert 'ticker_list=$(IFS=,; echo "${tickers[*]}")' in evaluate_command
     assert 'tradingscope.main "${{ matrix.ticker }}"' in _run_command(analyze, "Run stock analysis")
     assert workflow.get("on", workflow.get(True)) == {
-        "schedule": [{"cron": "0 10 * * *"}],
         "workflow_dispatch": {
             "inputs": {
                 "force": {
