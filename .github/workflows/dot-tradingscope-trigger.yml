@@ -1,0 +1,54 @@
+name: TradingScope Dot trigger
+run-name: TradingScope Dot trigger @ ${{ github.sha }}
+on:
+  push:
+    branches: [dot/tradingscope-trigger]
+    paths: [.github/dot/tradingscope-trigger.txt]
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: tradingscope-dot-dispatch
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'denverdino/TradingScope' && github.ref == 'refs/heads/dot/tradingscope-trigger'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SIGNAL_SHA: ${{ github.sha }}
+    steps:
+      - name: Validate signal and dispatch Trading Analysis
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow=actions/workflows/trading-analysis.yml
+          signal=$(gh api "repos/$GH_REPO/contents/.github/dot/tradingscope-trigger.txt?ref=$SIGNAL_SHA" --jq '.content' | base64 -d)
+          state=$(gh api "repos/$GH_REPO/$workflow" --jq '.state')
+          if [[ "$state" != active ]]; then
+            echo "::error::Trading Analysis is not active"
+            exit 1
+          fi
+          if [[ "$signal" == probe ]]; then
+            echo "Dot signal received and Trading Analysis is active; no production run requested."
+            exit 0
+          fi
+          today=$(date -u +%F)
+          utc=$(date -u +%H%M)
+          if [[ "$signal" != "$today" || "$utc" < 0900 || "$utc" > 1115 ]]; then
+            echo "::error::Signal is outside the allowed UTC window; no run dispatched"
+            exit 1
+          fi
+          source=$(gh api "repos/$GH_REPO/contents/.github/workflows/trading-analysis.yml?ref=main" --jq '.content' | base64 -d)
+          if grep -Eq '^[[:space:]]*schedule[[:space:]]*:' <<< "$source"; then
+            echo "::error::Native schedule is still enabled; no duplicate run dispatched"
+            exit 1
+          fi
+          existing=$(gh api -X GET "repos/$GH_REPO/$workflow/runs" -f branch=main -f created=">=$today" -F per_page=50 --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | length')
+          if [[ "$existing" != 0 ]]; then
+            echo "Trading Analysis already has a run today; no duplicate run dispatched."
+            exit 0
+          fi
+          gh workflow run trading-analysis.yml --repo "$GH_REPO" --ref main -f force=true
