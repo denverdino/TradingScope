@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import yaml
 
-WORKFLOW_PATH = Path(__file__).parents[1] / ".github" / "workflows" / "trading-analysis.yml"
+PROJECT_ROOT = Path(__file__).parents[1]
+WORKFLOW_PATH = PROJECT_ROOT / ".github" / "workflows" / "trading-analysis.yml"
 CI_PATH = WORKFLOW_PATH.with_name("ci.yml")
 TICKERS = ["MSFT", "AMZN", "INTC", "NVDA", "GOOGL", "BABA", "TSM"]
+
+
+def test_dependency_downloads_use_official_pypi() -> None:
+    index = "https://pypi.org/simple"
+    config = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text())
+    assert config["tool"]["uv"]["index"] == [{"url": index, "default": True}]
+
+    lock = tomllib.loads((PROJECT_ROOT / "uv.lock").read_text())
+    packages = [package for package in lock["package"] if "registry" in package["source"]]
+    assert {package["source"]["registry"] for package in packages} == {index}
+    for package in packages:
+        artifacts = list(package.get("wheels", []))
+        if "sdist" in package:
+            artifacts.append(package["sdist"])
+        assert all(artifact["url"].startswith("https://files.pythonhosted.org/") for artifact in artifacts), package["name"]
 
 
 def _run_command(job: dict[str, object], step_name: str) -> str:

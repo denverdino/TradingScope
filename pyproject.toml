@@ -60,7 +60,7 @@ dev = [
 ]
 
 [[tool.uv.index]]
-url = "http://mirrors.aliyun.com/pypi/simple/"
+url = "https://pypi.org/simple"
 default = true
 
 [project.urls]
